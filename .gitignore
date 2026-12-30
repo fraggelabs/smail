@@ -1,0 +1,31 @@
+# Gradle & Build
+.gradle/
+build/
+**/build/
+local.properties
+*.hprof
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Keystores & Secrets (NEVER commit signing keys or credentials)
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+keystore.properties
+
+# Android Studio / Profiler / Captures
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Test & Lint Reports
+**/reports/

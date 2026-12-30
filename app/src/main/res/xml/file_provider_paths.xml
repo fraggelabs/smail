@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Only expose sanitized downloaded attachment files inside cache/attachments/ -->
+    <cache-path
+        name="attachments"
+        path="attachments/" />
+</paths>

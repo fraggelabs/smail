@@ -1,0 +1,21 @@
+# Security Boundary Enforcement for UI Layer (app/src/main/kotlin/dev/fraggelabs/smail/ui/**)
+# Ensures UI code never touches raw credentials, mail protocol sockets, or Room DAOs directly.
+
+config:
+  validation: true
+
+style:
+  active: true
+  ForbiddenImport:
+    active: true
+    forbiddenImports:
+      - value: 'dev.fraggelabs.smail.core.security.crypto.*'
+        reason: 'UI layer must never access CredentialVault or cryptographic primitives directly.'
+      - value: 'dev.fraggelabs.smail.core.mail.*'
+        reason: 'UI layer must communicate through repositories, never raw IMAP/SMTP clients.'
+      - value: 'dev.fraggelabs.smail.core.database.*'
+        reason: 'UI layer must observe repository domain models, never Room entities or DAOs directly.'
+      - value: 'jakarta.mail.*'
+        reason: 'UI layer must not depend on Jakarta Mail protocol classes.'
+      - value: 'org.eclipse.angus.*'
+        reason: 'UI layer must not depend on Angus Mail implementation classes.'

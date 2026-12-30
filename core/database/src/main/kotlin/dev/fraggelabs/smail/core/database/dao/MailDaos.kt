@@ -1,0 +1,249 @@
+package dev.fraggelabs.smail.core.database.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Upsert
+import dev.fraggelabs.smail.core.database.entity.AccountEntity
+import dev.fraggelabs.smail.core.database.entity.AliasEntity
+import dev.fraggelabs.smail.core.database.entity.AttachmentEntity
+import dev.fraggelabs.smail.core.database.entity.FolderEntity
+import dev.fraggelabs.smail.core.database.entity.MessageBodyEntity
+import dev.fraggelabs.smail.core.database.entity.MessageEntity
+import dev.fraggelabs.smail.core.database.entity.MessageFtsEntity
+import dev.fraggelabs.smail.core.database.entity.PendingActionEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface AccountDao {
+    @Query("SELECT * FROM accounts ORDER BY created_at_epoch_ms ASC")
+    fun observeAllAccounts(): Flow<List<AccountEntity>>
+
+    @Query("SELECT * FROM accounts ORDER BY created_at_epoch_ms ASC")
+    suspend fun getAllAccounts(): List<AccountEntity>
+
+    @Query("SELECT * FROM accounts WHERE id = :accountId LIMIT 1")
+    suspend fun getAccountById(accountId: String): AccountEntity?
+
+    @Query("SELECT * FROM accounts WHERE id = :accountId LIMIT 1")
+    fun observeAccount(accountId: String): Flow<AccountEntity?>
+
+    @Upsert
+    suspend fun upsertAccount(account: AccountEntity)
+
+    @Query("UPDATE accounts SET needs_reauth = :needsReauth WHERE id = :accountId")
+    suspend fun setNeedsReauth(accountId: String, needsReauth: Boolean)
+
+    @Query("UPDATE accounts SET needs_reauth = 1")
+    suspend fun markAllAccountsNeedReauth()
+
+    @Query("UPDATE accounts SET save_sent_to_imap = :enabled WHERE id = :accountId")
+    suspend fun setSaveSentToImap(accountId: String, enabled: Boolean)
+
+    @Query("UPDATE accounts SET last_synced_at_epoch_ms = :syncedAtMs WHERE id = :accountId")
+    suspend fun updateLastSyncedAt(accountId: String, syncedAtMs: Long)
+
+    @Query("DELETE FROM accounts WHERE id = :accountId")
+    suspend fun deleteAccount(accountId: String)
+
+    // Aliases
+    @Query("SELECT * FROM aliases WHERE account_id = :accountId ORDER BY is_default DESC, email_address ASC")
+    fun observeAliases(accountId: String): Flow<List<AliasEntity>>
+
+    @Query("SELECT * FROM aliases WHERE account_id = :accountId ORDER BY is_default DESC, email_address ASC")
+    suspend fun getAliases(accountId: String): List<AliasEntity>
+
+    @Upsert
+    suspend fun upsertAlias(alias: AliasEntity)
+
+    @Query("DELETE FROM aliases WHERE id = :aliasId")
+    suspend fun deleteAlias(aliasId: String)
+}
+
+@Dao
+interface FolderDao {
+    @Query("SELECT * FROM folders WHERE account_id = :accountId ORDER BY full_name ASC")
+    fun observeFolders(accountId: String): Flow<List<FolderEntity>>
+
+    @Query("SELECT * FROM folders WHERE account_id = :accountId ORDER BY full_name ASC")
+    suspend fun getFolders(accountId: String): List<FolderEntity>
+
+    @Query("SELECT * FROM folders WHERE id = :folderId LIMIT 1")
+    suspend fun getFolderById(folderId: String): FolderEntity?
+
+    @Query("SELECT * FROM folders WHERE account_id = :accountId AND role = :role LIMIT 1")
+    suspend fun getFolderByRole(accountId: String, role: String): FolderEntity?
+
+    @Upsert
+    suspend fun upsertFolders(folders: List<FolderEntity>)
+
+    @Upsert
+    suspend fun upsertFolder(folder: FolderEntity)
+
+    @Query(
+        "UPDATE folders SET uid_validity = :uidValidity, highest_mod_seq = :highestModSeq, " +
+            "highest_synced_uid = :highestSyncedUid, unread_count = :unreadCount, " +
+            "total_count = :totalCount, last_synced_at_epoch_ms = :syncedAtMs WHERE id = :folderId",
+    )
+    suspend fun updateSyncState(
+        folderId: String,
+        uidValidity: Long,
+        highestModSeq: Long,
+        highestSyncedUid: Long,
+        unreadCount: Int,
+        totalCount: Int,
+        syncedAtMs: Long,
+    )
+
+    @Query("DELETE FROM folders WHERE account_id = :accountId AND id NOT IN (:activeFolderIds)")
+    suspend fun pruneRemovedFolders(accountId: String, activeFolderIds: List<String>)
+}
+
+@Dao
+interface MessageDao {
+    @Query(
+        "SELECT * FROM messages WHERE folder_id = :folderId " +
+            "ORDER BY received_at_epoch_ms DESC, uid DESC",
+    )
+    fun observeMessagesInFolder(folderId: String): Flow<List<MessageEntity>>
+
+    @Query(
+        "SELECT * FROM messages WHERE account_id = :accountId AND thread_key = :threadKey " +
+            "ORDER BY received_at_epoch_ms ASC, uid ASC",
+    )
+    fun observeThreadMessages(accountId: String, threadKey: String): Flow<List<MessageEntity>>
+
+    @Query("SELECT * FROM messages WHERE id = :messageId LIMIT 1")
+    suspend fun getMessageById(messageId: String): MessageEntity?
+
+    @Query("SELECT * FROM messages WHERE id = :messageId LIMIT 1")
+    fun observeMessage(messageId: String): Flow<MessageEntity?>
+
+    @Query("SELECT * FROM message_bodies WHERE message_id = :messageId LIMIT 1")
+    suspend fun getMessageBody(messageId: String): MessageBodyEntity?
+
+    @Query("SELECT * FROM message_bodies WHERE message_id = :messageId LIMIT 1")
+    fun observeMessageBody(messageId: String): Flow<MessageBodyEntity?>
+
+    @Query("SELECT * FROM attachments WHERE message_id = :messageId ORDER BY part_index ASC")
+    fun observeAttachments(messageId: String): Flow<List<AttachmentEntity>>
+
+    @Query("SELECT * FROM attachments WHERE message_id = :messageId ORDER BY part_index ASC")
+    suspend fun getAttachments(messageId: String): List<AttachmentEntity>
+
+    @Query("SELECT uid FROM messages WHERE folder_id = :folderId")
+    suspend fun getUidsInFolder(folderId: String): List<Long>
+
+    @Query("SELECT COUNT(*) FROM messages WHERE folder_id = :folderId AND is_read = 0")
+    suspend fun countUnreadInFolder(folderId: String): Int
+
+    @Upsert
+    suspend fun upsertMessages(messages: List<MessageEntity>)
+
+    @Upsert
+    suspend fun upsertMessage(message: MessageEntity)
+
+    @Upsert
+    suspend fun upsertBody(body: MessageBodyEntity)
+
+    @Upsert
+    suspend fun upsertAttachments(attachments: List<AttachmentEntity>)
+
+    @Query("UPDATE attachments SET local_cache_path = :localPath WHERE id = :attachmentId")
+    suspend fun updateAttachmentCachePath(attachmentId: String, localPath: String?)
+
+    @Query("UPDATE messages SET is_body_fetched = 1 WHERE id = :messageId")
+    suspend fun markBodyFetched(messageId: String)
+
+    @Query("UPDATE messages SET is_read = :isRead WHERE id = :messageId")
+    suspend fun setReadStatus(messageId: String, isRead: Boolean)
+
+    @Query("UPDATE messages SET is_read = :isRead, is_flagged = :isFlagged WHERE folder_id = :folderId AND uid = :uid")
+    suspend fun updateFlagsByUid(folderId: String, uid: Long, isRead: Boolean, isFlagged: Boolean)
+
+    @Query("DELETE FROM messages WHERE id = :messageId")
+    suspend fun deleteMessage(messageId: String)
+
+    @Query("DELETE FROM messages WHERE folder_id = :folderId AND uid IN (:uids)")
+    suspend fun deleteByUids(folderId: String, uids: List<Long>)
+
+    @Query("DELETE FROM messages WHERE folder_id = :folderId")
+    suspend fun clearFolderMessages(folderId: String)
+
+    // FTS4 offline search
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFtsEntries(entries: List<MessageFtsEntity>)
+
+    @Query("DELETE FROM message_fts WHERE message_id = :messageId")
+    suspend fun deleteFtsByMessageId(messageId: String)
+
+    @Query("DELETE FROM message_fts WHERE account_id = :accountId")
+    suspend fun clearFtsForAccount(accountId: String)
+
+    @Query(
+        "SELECT m.* FROM messages m " +
+            "INNER JOIN message_fts f ON m.id = f.message_id " +
+            "WHERE f.account_id = :accountId AND message_fts MATCH :ftsQuery " +
+            "ORDER BY m.received_at_epoch_ms DESC LIMIT :limit",
+    )
+    suspend fun searchMessages(accountId: String, ftsQuery: String, limit: Int = 100): List<MessageEntity>
+
+    @Transaction
+    suspend fun saveMessageBodyAndIndex(
+        message: MessageEntity,
+        body: MessageBodyEntity,
+        attachments: List<AttachmentEntity>,
+        ftsEntry: MessageFtsEntity,
+    ) {
+        upsertBody(body)
+        if (attachments.isNotEmpty()) {
+            upsertAttachments(attachments)
+        }
+        markBodyFetched(message.id)
+        deleteFtsByMessageId(message.id)
+        insertFtsEntries(listOf(ftsEntry))
+    }
+
+    @Transaction
+    suspend fun upsertMessagesWithFts(
+        messages: List<MessageEntity>,
+        ftsEntries: List<MessageFtsEntity>,
+    ) {
+        if (messages.isEmpty()) return
+        upsertMessages(messages)
+        ftsEntries.forEach { deleteFtsByMessageId(it.messageId) }
+        insertFtsEntries(ftsEntries)
+    }
+}
+
+@Dao
+interface PendingActionDao {
+    @Query("SELECT * FROM pending_actions WHERE state != 'FAILED_PERMANENT' ORDER BY created_at_epoch_ms ASC")
+    suspend fun getActionablePendingActions(): List<PendingActionEntity>
+
+    @Query(
+        "SELECT * FROM pending_actions WHERE account_id = :accountId AND state != 'FAILED_PERMANENT' " +
+            "ORDER BY created_at_epoch_ms ASC",
+    )
+    suspend fun getActionableForAccount(accountId: String): List<PendingActionEntity>
+
+    @Insert
+    suspend fun insert(action: PendingActionEntity): Long
+
+    @Query(
+        "UPDATE pending_actions SET state = :state, retry_count = :retryCount, " +
+            "last_error = :lastError, updated_at_epoch_ms = :updatedAtMs WHERE id = :id",
+    )
+    suspend fun updateState(
+        id: Long,
+        state: String,
+        retryCount: Int,
+        lastError: String?,
+        updatedAtMs: Long,
+    )
+
+    @Query("DELETE FROM pending_actions WHERE id = :id")
+    suspend fun delete(id: Long)
+}

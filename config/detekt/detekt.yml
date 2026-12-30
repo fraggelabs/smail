@@ -1,0 +1,49 @@
+# smail Detekt 2 Configuration — Security & Architecture Boundary Guardrails
+
+config:
+  validation: true
+  warningsAsErrors: false
+
+style:
+  active: true
+  MaxLineLength:
+    active: true
+    maxLineLength: 120
+  MagicNumber:
+    active: false
+  ReturnCount:
+    active: false
+  ThrowsCount:
+    active: false
+  ForbiddenImport:
+    active: true
+    excludes:
+      - '**/SmailLogger.kt'
+    forbiddenImports:
+      - value: 'android.util.Log'
+        reason: 'Use SmailLogger so release builds strip all diagnostic logs and never leak credentials or email bodies.'
+      - value: 'androidx.security.crypto.*'
+        reason: 'EncryptedSharedPreferences is deprecated; use CredentialVault (DataStore + Tink Android).'
+      - value: 'com.google.android.gms.*'
+        reason: 'smail is pure FOSS with zero Google Play Services.'
+      - value: 'com.google.firebase.*'
+        reason: 'smail has zero Firebase, push notifications, or telemetry.'
+      - value: 'javax.mail.*'
+        reason: 'Use jakarta.mail.* (Eclipse Angus Mail 2.x) instead of legacy javax.mail.'
+
+# Strict UI boundary enforcement: UI packages must never touch credentials, raw mail sockets, or Room DAOs directly.
+# Applied via dedicated task or path-scoped rules in CI.
+complexity:
+  active: true
+  LongMethod:
+    active: true
+    allowedLines: 90
+  TooManyFunctions:
+    active: false
+
+naming:
+  active: true
+  FunctionNaming:
+    active: true
+    ignoreAnnotated:
+      - 'Composable'

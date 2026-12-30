@@ -1,0 +1,358 @@
+package dev.fraggelabs.smail.data
+
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.fraggelabs.smail.core.database.dao.AccountDao
+import dev.fraggelabs.smail.core.database.dao.FolderDao
+import dev.fraggelabs.smail.core.database.dao.MessageDao
+import dev.fraggelabs.smail.core.database.dao.PendingActionDao
+import dev.fraggelabs.smail.core.database.entity.AttachmentEntity
+import dev.fraggelabs.smail.core.database.entity.MessageBodyEntity
+import dev.fraggelabs.smail.core.database.entity.MessageFtsEntity
+import dev.fraggelabs.smail.core.database.entity.PendingActionEntity
+import dev.fraggelabs.smail.core.mail.MailAddress
+import dev.fraggelabs.smail.core.mail.OutgoingAttachment
+import dev.fraggelabs.smail.core.mail.OutgoingMailDraft
+import dev.fraggelabs.smail.core.mail.imap.ImapClient
+import dev.fraggelabs.smail.core.mail.smtp.MimeMessageBuilder
+import dev.fraggelabs.smail.core.security.SecurityConstants
+import dev.fraggelabs.smail.core.security.crypto.CredentialVault
+import dev.fraggelabs.smail.core.security.files.SafeTempFileManager
+import dev.fraggelabs.smail.data.DomainMappers.toDomain
+import dev.fraggelabs.smail.data.DomainMappers.toImapConfig
+import dev.fraggelabs.smail.data.DomainMappers.toSummary
+import dev.fraggelabs.smail.domain.model.ComposeDraftInput
+import dev.fraggelabs.smail.domain.model.FtsQuerySanitizer
+import dev.fraggelabs.smail.domain.model.MailFolder
+import dev.fraggelabs.smail.domain.model.MailFolderRole
+import dev.fraggelabs.smail.domain.model.MessageDetail
+import dev.fraggelabs.smail.domain.model.MessageSummary
+import dev.fraggelabs.smail.domain.model.SyncOutcome
+import dev.fraggelabs.smail.sync.SyncCoordinator
+import dev.fraggelabs.smail.sync.SyncScheduler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class MailRepository @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+    private val accountDao: AccountDao,
+    private val folderDao: FolderDao,
+    private val messageDao: MessageDao,
+    private val pendingActionDao: PendingActionDao,
+    private val credentialVault: CredentialVault,
+    private val imapClient: ImapClient,
+    private val tempFileManager: SafeTempFileManager,
+    private val syncCoordinator: SyncCoordinator,
+    private val syncScheduler: SyncScheduler,
+) {
+
+    suspend fun refreshAccountNow(accountId: String): SyncOutcome =
+        syncCoordinator.syncAccounts(targetAccountId = accountId, isScheduledSync = false)
+
+    fun observeFolders(accountId: String): Flow<List<MailFolder>> =
+        folderDao.observeFolders(accountId).map { list -> list.map { it.toDomain() } }
+
+    fun observeMessages(folderId: String): Flow<List<MessageSummary>> =
+        messageDao.observeMessagesInFolder(folderId).map { list -> list.map { it.toSummary() } }
+
+    fun observeThread(accountId: String, threadKey: String): Flow<List<MessageSummary>> =
+        messageDao.observeThreadMessages(accountId, threadKey).map { list -> list.map { it.toSummary() } }
+
+    fun observeMessageDetail(messageId: String): Flow<MessageDetail?> = combine(
+        messageDao.observeMessage(messageId),
+        messageDao.observeMessageBody(messageId),
+        messageDao.observeAttachments(messageId),
+    ) { msg, body, attachments ->
+        msg?.let { DomainMappers.toMessageDetail(it, body, attachments) }
+    }
+
+    suspend fun searchOffline(accountId: String, rawQuery: String): List<MessageSummary> {
+        val safeFtsQuery = FtsQuerySanitizer.toSafeMatchQuery(rawQuery) ?: return emptyList()
+        return messageDao.searchMessages(accountId, safeFtsQuery).map { it.toSummary() }
+    }
+
+    /**
+     * Loads a message body from Room cache, or fetches and sanitizes it on demand via IMAP.
+     *
+     * Automatically re-fetches and re-sanitizes if the cached `sanitizerVersion` is older than
+     * [SecurityConstants.HTML_SANITIZER_VERSION]. Persists serialized `links` and `remoteImages`
+     * maps in Room so offline reading keeps full phishing & opt-in image capabilities.
+     */
+    suspend fun ensureMessageBodyLoaded(messageId: String): Boolean {
+        val message = messageDao.getMessageById(messageId) ?: return false
+        val existingBody = messageDao.getMessageBody(messageId)
+        if (existingBody != null && existingBody.sanitizerVersion >= SecurityConstants.HTML_SANITIZER_VERSION) {
+            return true
+        }
+
+        val account = accountDao.getAccountById(message.accountId) ?: return false
+        val folder = folderDao.getFolderById(message.folderId) ?: return false
+        val creds = credentialVault.getCredentials(account.id) ?: return false
+
+        val parsed = imapClient.fetchMessageBody(
+            config = account.toImapConfig(creds),
+            folderName = folder.fullName,
+            uid = message.uid,
+        ) ?: return false
+
+        cacheInlineParts(message.id, parsed.inlineParts)
+        persistParsedMessageBody(message, parsed)
+        return true
+    }
+
+    private suspend fun cacheInlineParts(
+        messageId: String,
+        inlineParts: Map<String, dev.fraggelabs.smail.core.mail.ParsedInlinePart>,
+    ) {
+        if (inlineParts.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            val cidDir = File(context.cacheDir, "inline_cid/${messageId.hashCode()}")
+            cidDir.mkdirs()
+            inlineParts.forEach { (cid, part) ->
+                File(cidDir, "${cid.hashCode()}.bin").writeBytes(part.bytes)
+            }
+        }
+    }
+
+    private suspend fun persistParsedMessageBody(
+        message: dev.fraggelabs.smail.core.database.entity.MessageEntity,
+        parsed: dev.fraggelabs.smail.core.mail.ParsedMessageBody,
+    ) {
+        val sanitized = parsed.sanitizedHtmlResult
+        val bodyEntity = MessageBodyEntity(
+            messageId = message.id,
+            plainText = parsed.plainText,
+            sanitizedHtml = sanitized?.sanitizedHtml,
+            linksJson = sanitized?.let { DomainMappers.encodeLinksMap(it.links) } ?: "{}",
+            remoteImagesJson = sanitized?.let { DomainMappers.encodeStringMap(it.remoteImages) } ?: "{}",
+            inlineCidReferencesJson = sanitized?.let {
+                DomainMappers.encodeStringSet(it.inlineCidReferences)
+            } ?: "[]",
+            hasRemoteImages = sanitized?.hasRemoteImages ?: false,
+            hasBlockedHttpImages = sanitized?.hasBlockedHttpImages ?: false,
+            hasComplexInlineStyling = sanitized?.hasComplexInlineStyling ?: false,
+            sanitizerVersion = sanitized?.sanitizerVersion ?: SecurityConstants.HTML_SANITIZER_VERSION,
+            fetchedAtEpochMs = System.currentTimeMillis(),
+        )
+
+        val attachmentEntities = parsed.attachments.map { att ->
+            AttachmentEntity(
+                id = "${message.id}:${att.partIndex}",
+                messageId = message.id,
+                partIndex = att.partIndex,
+                contentId = att.contentId,
+                filename = att.filename,
+                mimeType = att.mimeType,
+                sizeBytes = att.sizeBytes,
+                isInline = att.isInline,
+            )
+        }
+
+        val ftsEntry = MessageFtsEntity(
+            messageId = message.id,
+            accountId = message.accountId,
+            subject = message.subject,
+            fromDisplay = listOfNotNull(message.fromName, message.fromAddress).joinToString(" "),
+            recipients = "${message.toAddressesJson} ${message.ccAddressesJson}",
+            bodyText = parsed.plainText ?: parsed.snippet,
+        )
+
+        messageDao.saveMessageBodyAndIndex(
+            message = message,
+            body = bodyEntity,
+            attachments = attachmentEntities,
+            ftsEntry = ftsEntry,
+        )
+    }
+
+    fun resolveInlineCidFile(messageId: String, cid: String): File? {
+        val file = File(context.cacheDir, "inline_cid/${messageId.hashCode()}/${cid.hashCode()}.bin")
+        return file.takeIf { it.exists() && it.isFile }
+    }
+
+    suspend fun downloadAttachment(messageId: String, attachmentId: String): File? {
+        val message = messageDao.getMessageById(messageId) ?: return null
+        val attachment = messageDao.getAttachments(messageId).firstOrNull { it.id == attachmentId } ?: return null
+        attachment.localCachePath?.let { existingPath ->
+            val existing = File(existingPath)
+            if (existing.exists() && existing.isFile) return existing
+        }
+
+        val account = accountDao.getAccountById(message.accountId) ?: return null
+        val folder = folderDao.getFolderById(message.folderId) ?: return null
+        val creds = credentialVault.getCredentials(account.id) ?: return null
+
+        val targetFile = tempFileManager.createAttachmentFile(attachment.filename)
+        val success = withContext(Dispatchers.IO) {
+            FileOutputStream(targetFile).use { output ->
+                imapClient.streamAttachment(
+                    config = account.toImapConfig(creds),
+                    folderName = folder.fullName,
+                    uid = message.uid,
+                    partIndex = attachment.partIndex,
+                    outputStream = output,
+                    maxBytes = MAX_ATTACHMENT_DOWNLOAD_BYTES,
+                )
+            }
+        }
+        if (!success) {
+            targetFile.delete()
+            return null
+        }
+        messageDao.updateAttachmentCachePath(attachment.id, targetFile.absolutePath)
+        return targetFile
+    }
+
+    suspend fun setReadStatus(messageId: String, isRead: Boolean) {
+        val message = messageDao.getMessageById(messageId) ?: return
+        messageDao.setReadStatus(messageId, isRead)
+        val now = System.currentTimeMillis()
+        pendingActionDao.insert(
+            PendingActionEntity(
+                accountId = message.accountId,
+                actionType = if (isRead) {
+                    PendingActionEntity.ACTION_MARK_READ
+                } else {
+                    PendingActionEntity.ACTION_MARK_UNREAD
+                },
+                folderId = message.folderId,
+                messageId = message.id,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now,
+            ),
+        )
+        syncScheduler.enqueueOutboxFlush()
+    }
+
+    suspend fun archiveMessage(messageId: String): Boolean {
+        val message = messageDao.getMessageById(messageId) ?: return false
+        val archiveFolder = folderDao.getFolderByRole(message.accountId, MailFolderRole.ARCHIVE.name) ?: return false
+        if (archiveFolder.id == message.folderId) return false
+        moveMessageOptimistic(message.accountId, message.id, message.folderId, archiveFolder.id)
+        return true
+    }
+
+    suspend fun deleteMessage(messageId: String) {
+        val message = messageDao.getMessageById(messageId) ?: return
+        val trashFolder = folderDao.getFolderByRole(message.accountId, MailFolderRole.TRASH.name)
+        if (trashFolder != null && trashFolder.id != message.folderId) {
+            moveMessageOptimistic(message.accountId, message.id, message.folderId, trashFolder.id)
+        } else {
+            val now = System.currentTimeMillis()
+            messageDao.deleteMessage(messageId)
+            messageDao.deleteFtsByMessageId(messageId)
+            pendingActionDao.insert(
+                PendingActionEntity(
+                    accountId = message.accountId,
+                    actionType = PendingActionEntity.ACTION_DELETE,
+                    folderId = message.folderId,
+                    messageId = message.id,
+                    payloadJson = message.uid.toString(),
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now,
+                ),
+            )
+            syncScheduler.enqueueOutboxFlush()
+        }
+    }
+
+    suspend fun enqueueSendMessage(accountId: String, draft: ComposeDraftInput): String {
+        val built = buildHardenedMime(draft)
+        val mimeFile = writeOutboxMimeFile(built.rawMimeBytes)
+        val now = System.currentTimeMillis()
+        pendingActionDao.insert(
+            PendingActionEntity(
+                accountId = accountId,
+                actionType = PendingActionEntity.ACTION_SEND_MESSAGE,
+                state = PendingActionEntity.STATE_QUEUED,
+                generatedMessageIdHeader = built.messageIdHeader,
+                rawMimeCachePath = mimeFile.absolutePath,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now,
+            ),
+        )
+        syncScheduler.enqueueOutboxFlush()
+        return built.messageIdHeader
+    }
+
+    suspend fun enqueueSaveDraft(accountId: String, draft: ComposeDraftInput): String {
+        val built = buildHardenedMime(draft)
+        val mimeFile = writeOutboxMimeFile(built.rawMimeBytes)
+        val now = System.currentTimeMillis()
+        pendingActionDao.insert(
+            PendingActionEntity(
+                accountId = accountId,
+                actionType = PendingActionEntity.ACTION_SAVE_DRAFT,
+                state = PendingActionEntity.STATE_QUEUED,
+                generatedMessageIdHeader = built.messageIdHeader,
+                rawMimeCachePath = mimeFile.absolutePath,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now,
+            ),
+        )
+        syncScheduler.enqueueOutboxFlush()
+        return built.messageIdHeader
+    }
+
+    private suspend fun moveMessageOptimistic(
+        accountId: String,
+        messageId: String,
+        sourceFolderId: String,
+        targetFolderId: String,
+    ) {
+        val message = messageDao.getMessageById(messageId) ?: return
+        val now = System.currentTimeMillis()
+        messageDao.deleteMessage(messageId)
+        messageDao.deleteFtsByMessageId(messageId)
+        pendingActionDao.insert(
+            PendingActionEntity(
+                accountId = accountId,
+                actionType = PendingActionEntity.ACTION_MOVE_FOLDER,
+                folderId = sourceFolderId,
+                targetFolderId = targetFolderId,
+                messageId = messageId,
+                payloadJson = message.uid.toString(),
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now,
+            ),
+        )
+        syncScheduler.enqueueOutboxFlush()
+    }
+
+    private fun buildHardenedMime(draft: ComposeDraftInput) = MimeMessageBuilder.build(
+        OutgoingMailDraft(
+            from = MailAddress(draft.fromAddress, draft.fromDisplayName),
+            to = draft.toAddresses.map { MailAddress(it) },
+            cc = draft.ccAddresses.map { MailAddress(it) },
+            bcc = draft.bccAddresses.map { MailAddress(it) },
+            subject = draft.subject,
+            plainTextBody = draft.plainTextBody,
+            inReplyTo = draft.inReplyTo,
+            references = draft.references,
+            attachments = draft.attachments.map {
+                OutgoingAttachment(it.filename, it.mimeType, it.bytes)
+            },
+        ),
+    )
+
+    private suspend fun writeOutboxMimeFile(rawMimeBytes: ByteArray): File = withContext(Dispatchers.IO) {
+        val dir = File(context.filesDir, "outbox")
+        dir.mkdirs()
+        val file = File(dir, "${UUID.randomUUID()}.eml")
+        file.writeBytes(rawMimeBytes)
+        file
+    }
+
+    companion object {
+        private const val MAX_ATTACHMENT_DOWNLOAD_BYTES: Long = 50L * 1024L * 1024L
+    }
+}

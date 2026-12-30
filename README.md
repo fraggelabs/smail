@@ -15,6 +15,11 @@
   <img src="https://img.shields.io/badge/UI-Material%203%20Expressive-184E68.svg" alt="Material 3 Expressive" />
 </p>
 
+<p align="center">
+  <a href="https://github.com/fraggelabs/smail/releases/latest"><img src="docs/badges/get-it-on-github.png" alt="Get it on GitHub" width="210" /></a>
+  <a href="https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://add/https://github.com/fraggelabs/smail"><img src="docs/badges/get-it-on-obtainium.png" alt="Get it on Obtainium" width="210" /></a>
+</p>
+
 ---
 
 ## Philosophy
@@ -67,12 +72,11 @@ See [SECURITY.md](SECURITY.md) for our threat model and responsible vulnerabilit
 ## Installation
 
 ### Recommended: Obtainium (Automatic Updates)
-1. Install [Obtainium](https://obtainium.imranr.dev/).
-2. Tap **Add App** and enter:
+1. Install [Obtainium](https://obtainium.imranr.dev/) and tap the **Get it on Obtainium** button at the top of this page — or tap **Add App** and enter:
    ```text
    https://github.com/fraggelabs/smail
    ```
-3. Obtainium automatically tracks signed release APKs (`smail-v*-release.apk`) from GitHub Releases and verifies APK signature continuity across updates.
+2. Obtainium automatically tracks signed release APKs (`smail-v*-release.apk`) from GitHub Releases and verifies APK signature continuity across updates.
 
 ### Direct APK Download & Signature Verification
 Download the latest `smail-v<version>-release.apk` and its `.sha256` checksum from [GitHub Releases](https://github.com/fraggelabs/smail/releases).

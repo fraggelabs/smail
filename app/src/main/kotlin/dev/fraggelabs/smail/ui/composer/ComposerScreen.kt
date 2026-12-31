@@ -3,6 +3,7 @@ package dev.fraggelabs.smail.ui.composer
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -105,7 +106,9 @@ fun ComposerScreen(
     LaunchedEffect(Unit) {
         viewModel.effects.collect { effect ->
             when (effect) {
-                is ComposerEffect.ShowSnackbar -> snackbarHostState.showSnackbar(effect.message)
+                is ComposerEffect.ShowSnackbar -> {
+                    Toast.makeText(context, effect.message, Toast.LENGTH_SHORT).show()
+                }
                 ComposerEffect.CloseComposer -> onClose()
             }
         }

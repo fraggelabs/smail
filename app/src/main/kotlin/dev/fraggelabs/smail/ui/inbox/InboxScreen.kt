@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.Report
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
+import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -81,10 +82,13 @@ import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -111,6 +115,7 @@ fun InboxScreen(
     onOpenMessage: (String) -> Unit,
     onComposeNew: (accountId: String) -> Unit,
     onOpenSettings: () -> Unit,
+    onRootBackPress: () -> Unit = {},
     viewModel: InboxViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -127,12 +132,13 @@ fun InboxScreen(
         HardenedWebViewPool.prewarm(context)
     }
 
-    BackHandler(enabled = drawerState.isOpen) {
-        scope.launch { drawerState.close() }
-    }
-    BackHandler(enabled = state.isSearchActive && !drawerState.isOpen) {
-        viewModel.onIntent(InboxIntent.SetSearchActive(false))
-    }
+    InboxBackHandler(
+        drawerState = drawerState,
+        isSearchActive = state.isSearchActive,
+        onCloseDrawer = { scope.launch { drawerState.close() } },
+        onCloseSearch = { viewModel.onIntent(InboxIntent.SetSearchActive(false)) },
+        onRootBackPress = onRootBackPress,
+    )
 
     LaunchedEffect(Unit) {
         viewModel.effects.collect { effect ->
@@ -146,6 +152,7 @@ fun InboxScreen(
         drawerState = drawerState,
         drawerContent = {
             FolderDrawerContent(
+                drawerState = drawerState,
                 state = state,
                 onSelectAccount = { id -> viewModel.onIntent(InboxIntent.SelectAccount(id)) },
                 onSelectFolder = { id ->
@@ -174,14 +181,11 @@ fun InboxScreen(
                 )
             },
             floatingActionButton = {
-                state.activeAccount?.let { account ->
-                    ExtendedFloatingActionButton(
-                        onClick = { onComposeNew(account.id) },
-                        expanded = isFabExpanded && !state.isSearchActive,
-                        icon = { Icon(Icons.Outlined.Edit, contentDescription = "Compose") },
-                        text = { Text("Compose") },
-                    )
-                }
+                InboxComposeFab(
+                    accountId = state.activeAccount?.id,
+                    expanded = isFabExpanded && !state.isSearchActive,
+                    onComposeNew = onComposeNew,
+                )
             },
         ) { innerPadding ->
             InboxBodyContent(
@@ -208,6 +212,38 @@ fun InboxScreen(
     }
 }
 
+@Composable
+private fun InboxComposeFab(
+    accountId: String?,
+    expanded: Boolean,
+    onComposeNew: (accountId: String) -> Unit,
+) {
+    if (accountId == null) return
+    ExtendedFloatingActionButton(
+        onClick = { onComposeNew(accountId) },
+        expanded = expanded,
+        icon = { Icon(Icons.Outlined.Edit, contentDescription = "Compose") },
+        text = { Text("Compose") },
+    )
+}
+
+@Composable
+private fun InboxBackHandler(
+    drawerState: DrawerState,
+    isSearchActive: Boolean,
+    onCloseDrawer: () -> Unit,
+    onCloseSearch: () -> Unit,
+    onRootBackPress: () -> Unit,
+) {
+    BackHandler(enabled = true) {
+        when {
+            drawerState.isOpen || drawerState.targetValue == DrawerValue.Open -> onCloseDrawer()
+            isSearchActive -> onCloseSearch()
+            else -> onRootBackPress()
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InboxBodyContent(
@@ -217,7 +253,8 @@ private fun InboxBodyContent(
     onOpenMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val displayedMessages = if (state.isSearchActive) state.searchResults else state.messages
+    val isFilteringSearch = state.isSearchActive && state.searchQuery.isNotBlank()
+    val displayedMessages = if (isFilteringSearch) state.searchResults else state.messages
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
         onRefresh = { onIntent(InboxIntent.Refresh) },
@@ -225,15 +262,15 @@ private fun InboxBodyContent(
     ) {
         if (displayedMessages.isEmpty()) {
             EmptyStateView(
-                icon = if (state.isSearchActive) Icons.Outlined.Search else Icons.Outlined.Inbox,
-                title = if (state.isSearchActive) "No matching messages" else "All caught up",
-                subtitle = if (state.isSearchActive) {
+                icon = if (isFilteringSearch) Icons.Outlined.Search else Icons.Outlined.Inbox,
+                title = if (isFilteringSearch) "No matching messages" else "All caught up",
+                subtitle = if (isFilteringSearch) {
                     "Offline search checks subjects, senders, recipients, and downloaded message bodies."
                 } else {
                     "Pull down to check for new mail in ${state.activeFolder?.displayName ?: "Inbox"}."
                 },
-                actionLabel = if (!state.isSearchActive) "Check now" else null,
-                onAction = if (!state.isSearchActive) {
+                actionLabel = if (!isFilteringSearch) "Check now" else null,
+                onAction = if (!isFilteringSearch) {
                     { onIntent(InboxIntent.Refresh) }
                 } else {
                     null
@@ -298,6 +335,12 @@ private fun InboxSearchTopBar(
             }
 
             if (isSearchActive) {
+                val focusRequester = remember { FocusRequester() }
+                val keyboardController = LocalSoftwareKeyboardController.current
+                LaunchedEffect(Unit) {
+                    focusRequester.requestFocus()
+                    keyboardController?.show()
+                }
                 TextField(
                     value = query,
                     onValueChange = onQueryChange,
@@ -309,7 +352,9 @@ private fun InboxSearchTopBar(
                         focusedIndicatorColor = Color.Transparent,
                         unfocusedIndicatorColor = Color.Transparent,
                     ),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester),
                 )
             } else {
                 Row(
@@ -425,10 +470,10 @@ private fun MessageRowContent(
     onClick: () -> Unit,
 ) {
     val isUnread = !message.isRead
-    val cardColor = if (isUnread) {
-        MaterialTheme.colorScheme.surfaceContainerLowest
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+    val cardColor = when {
+        isUnread && isDarkTheme -> MaterialTheme.colorScheme.surfaceContainerHigh
+        isUnread -> MaterialTheme.colorScheme.surfaceContainerLowest
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
     val borderColor = if (isUnread) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
@@ -538,12 +583,16 @@ private fun MessageSenderHeader(message: MessageSummary, isUnread: Boolean) {
 
 @Composable
 private fun FolderDrawerContent(
+    drawerState: DrawerState,
     state: InboxUiState,
     onSelectAccount: (String) -> Unit,
     onSelectFolder: (String) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    ModalDrawerSheet(modifier = Modifier.width(304.dp)) {
+    ModalDrawerSheet(
+        drawerState = drawerState,
+        modifier = Modifier.width(304.dp),
+    ) {
         FolderDrawerHeader(
             state = state,
             onSelectAccount = onSelectAccount,

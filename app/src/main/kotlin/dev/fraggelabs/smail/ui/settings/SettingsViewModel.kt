@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class SettingsUiState(
+    val isLoaded: Boolean = false,
     val settings: AppSettings = AppSettings(),
     val accounts: List<Account> = emptyList(),
     val managingAliasesAccount: Account? = null,
@@ -82,7 +83,7 @@ class SettingsViewModel @Inject constructor(
                 accountRepository.accounts,
             ) { settings, accounts -> settings to accounts }
                 .collect { (settings, accounts) ->
-                    _state.update { it.copy(settings = settings, accounts = accounts) }
+                    _state.update { it.copy(isLoaded = true, settings = settings, accounts = accounts) }
                 }
         }
 

@@ -1,14 +1,12 @@
 package dev.fraggelabs.smail.ui.settings
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -174,7 +172,7 @@ fun SettingsScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SyncSettingsCard(
     state: SettingsUiState,
@@ -189,24 +187,31 @@ private fun SyncSettingsCard(
         Spacer(modifier = Modifier.height(10.dp))
 
         val intervals = SyncInterval.entries
-        FlowRow(
+        Row(
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .preferredFrameRate(FrameRateCategory.High),
         ) {
             intervals.forEachIndexed { idx, interval ->
+                val weight = if (interval == SyncInterval.MANUAL) 1.35f else 1f
                 ToggleButton(
                     checked = state.settings.syncInterval == interval,
                     onCheckedChange = { onIntent(SettingsIntent.SetSyncInterval(interval)) },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                     shapes = when (idx) {
                         0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
                         intervals.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                         else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
                     },
+                    modifier = Modifier.weight(weight),
                 ) {
-                    Text(syncIntervalLabel(interval))
+                    Text(
+                        text = syncIntervalLabel(interval),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
         }
@@ -255,7 +260,7 @@ private fun AppearanceSettingsCard(
             checked = state.settings.dynamicColor,
             onCheckedChange = { onIntent(SettingsIntent.SetDynamicColor(it)) },
         )
-        AnimatedVisibility(visible = !state.settings.dynamicColor) {
+        if (state.isLoaded && !state.settings.dynamicColor) {
             AccentColorPicker(
                 selected = state.settings.themeAccent,
                 onSelect = { onIntent(SettingsIntent.SetThemeAccent(it)) },

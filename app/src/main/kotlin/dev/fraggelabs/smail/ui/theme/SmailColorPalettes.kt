@@ -39,35 +39,35 @@ object SmailColorPalettes {
     fun backdropBrush(accent: ThemeAccent, darkTheme: Boolean): Brush? = when (accent) {
         ThemeAccent.SOLAR -> Brush.verticalGradient(
             if (darkTheme) {
-                listOf(Color(0xFF1D2200), Color(0xFF0E2604), Color(0xFF061603))
+                listOf(Color(0xFF2B2805), Color(0xFF14290A), Color(0xFF0A140B))
             } else {
                 listOf(Color(0xFFFFF200), Color(0xFFD9FF00), Color(0xFF7DFF1A))
             },
         )
         ThemeAccent.NEON -> Brush.verticalGradient(
             if (darkTheme) {
-                listOf(Color(0xFF060414), Color(0xFF15062E), Color(0xFF041D29))
+                listOf(Color(0xFF09071A), Color(0xFF1C0A3B), Color(0xFF062A3B))
             } else {
                 listOf(Color(0xFFB8FFF4), Color(0xFFD2E4FF), Color(0xFFE9C7FF))
             },
         )
         ThemeAccent.SUNSET -> Brush.verticalGradient(
             if (darkTheme) {
-                listOf(Color(0xFF280B18), Color(0xFF2F120A), Color(0xFF1B090C))
+                listOf(Color(0xFF330C22), Color(0xFF2B1218), Color(0xFF140A12))
             } else {
                 listOf(Color(0xFFFFD13B), Color(0xFFFF7A59), Color(0xFFFF4287))
             },
         )
         ThemeAccent.AURORA -> Brush.verticalGradient(
             if (darkTheme) {
-                listOf(Color(0xFF031C26), Color(0xFF0B1738), Color(0xFF1B0B36))
+                listOf(Color(0xFF052A36), Color(0xFF0E1D45), Color(0xFF180D36))
             } else {
                 listOf(Color(0xFF42F5DE), Color(0xFF4DB8FF), Color(0xFF7879FF))
             },
         )
         ThemeAccent.HYPER -> Brush.verticalGradient(
             if (darkTheme) {
-                listOf(Color(0xFF240622), Color(0xFF160836), Color(0xFF0A0D2E))
+                listOf(Color(0xFF300833), Color(0xFF1B0B42), Color(0xFF0B0E26))
             } else {
                 listOf(Color(0xFFFF6ED4), Color(0xFFC06BFF), Color(0xFF6B7BFF))
             },
@@ -378,31 +378,31 @@ object SmailColorPalettes {
     )
 
     private val SolarDark = darkColorScheme(
-        primary = Color(0xFFD8FF2A),
-        onPrimary = Color(0xFF152000),
-        primaryContainer = Color(0xFF354D00),
-        onPrimaryContainer = Color(0xFFE9FF7A),
-        secondary = Color(0xFF8EFF4A),
-        onSecondary = Color(0xFF0C2600),
-        secondaryContainer = Color(0xFF1E4A00),
-        onSecondaryContainer = Color(0xFFC8FF9B),
-        tertiary = Color(0xFFFFEB3B),
-        onTertiary = Color(0xFF2B2400),
-        tertiaryContainer = Color(0xFF4D4200),
-        onTertiaryContainer = Color(0xFFFFF6A8),
-        background = Color(0xFF141800),
-        onBackground = Color(0xFFF2F7D4),
-        surface = Color(0xFF121704),
-        onSurface = Color(0xFFF2F7D4),
-        surfaceVariant = Color(0xFF364212),
-        onSurfaceVariant = Color(0xFFC9D98F),
-        surfaceContainerLowest = Color(0xFF0B0E02),
-        surfaceContainerLow = Color(0xFF192106),
-        surfaceContainer = Color(0xFF212B09),
-        surfaceContainerHigh = Color(0xFF2B380D),
-        surfaceContainerHighest = Color(0xFF364612),
-        outline = Color(0xFF8DA63D),
-        outlineVariant = Color(0xFF4E611B),
+        primary = Color(0xFFE2FF38),
+        onPrimary = Color(0xFF141C00),
+        primaryContainer = Color(0xFF2E4206),
+        onPrimaryContainer = Color(0xFFECFF85),
+        secondary = Color(0xFF8CFF52),
+        onSecondary = Color(0xFF0A2400),
+        secondaryContainer = Color(0xFF1B3D08),
+        onSecondaryContainer = Color(0xFFC7FF9E),
+        tertiary = Color(0xFFFFEE58),
+        onTertiary = Color(0xFF262000),
+        tertiaryContainer = Color(0xFF453B06),
+        onTertiaryContainer = Color(0xFFFFF7B2),
+        background = Color(0xFF10130B),
+        onBackground = Color(0xFFF3F6E8),
+        surface = Color(0xFF11140E),
+        onSurface = Color(0xFFF3F6E8),
+        surfaceVariant = Color(0xFF262E1B),
+        onSurfaceVariant = Color(0xFFC8D4B4),
+        surfaceContainerLowest = Color(0xFF0D100A),
+        surfaceContainerLow = Color(0xFF151912),
+        surfaceContainer = Color(0xFF1B2017),
+        surfaceContainerHigh = Color(0xFF23291E),
+        surfaceContainerHighest = Color(0xFF2C3326),
+        outline = Color(0xFF91A64E),
+        outlineVariant = Color(0xFF4B5C26),
     )
 
     // Bold cyber neon: screaming cyan + electric magenta + high-contrast surfaces.
@@ -436,30 +436,30 @@ object SmailColorPalettes {
 
     private val NeonDark = darkColorScheme(
         primary = Color(0xFF00F5FF),
-        onPrimary = Color(0xFF002024),
-        primaryContainer = Color(0xFF004F59),
+        onPrimary = Color(0xFF001F24),
+        primaryContainer = Color(0xFF004C57),
         onPrimaryContainer = Color(0xFF9BF9FF),
-        secondary = Color(0xFFFF42F8),
-        onSecondary = Color(0xFF3B003A),
-        secondaryContainer = Color(0xFF6B0069),
-        onSecondaryContainer = Color(0xFFFFC7FD),
-        tertiary = Color(0xFFB8FF00),
-        onTertiary = Color(0xFF192600),
-        tertiaryContainer = Color(0xFF344F00),
-        onTertiaryContainer = Color(0xFFE1FF8A),
-        background = Color(0xFF070414),
-        onBackground = Color(0xFFF1EEFF),
-        surface = Color(0xFF0C081E),
-        onSurface = Color(0xFFF1EEFF),
-        surfaceVariant = Color(0xFF2B1F4E),
-        onSurfaceVariant = Color(0xFFC8BCEB),
-        surfaceContainerLowest = Color(0xFF060412),
-        surfaceContainerLow = Color(0xFF130D2B),
-        surfaceContainer = Color(0xFF1A1238),
-        surfaceContainerHigh = Color(0xFF24194A),
-        surfaceContainerHighest = Color(0xFF30225E),
-        outline = Color(0xFF7B68B8),
-        outlineVariant = Color(0xFF473580),
+        secondary = Color(0xFFFF4CF8),
+        onSecondary = Color(0xFF380038),
+        secondaryContainer = Color(0xFF660066),
+        onSecondaryContainer = Color(0xFFFFCCFD),
+        tertiary = Color(0xFFC0FF29),
+        onTertiary = Color(0xFF182400),
+        tertiaryContainer = Color(0xFF324C00),
+        onTertiaryContainer = Color(0xFFE3FF99),
+        background = Color(0xFF0A0817),
+        onBackground = Color(0xFFF2F0FF),
+        surface = Color(0xFF0E0C1D),
+        onSurface = Color(0xFFF2F0FF),
+        surfaceVariant = Color(0xFF261E42),
+        onSurfaceVariant = Color(0xFFC9BFE6),
+        surfaceContainerLowest = Color(0xFF0A0816),
+        surfaceContainerLow = Color(0xFF131024),
+        surfaceContainer = Color(0xFF1A1630),
+        surfaceContainerHigh = Color(0xFF221D3D),
+        surfaceContainerHighest = Color(0xFF2C254D),
+        outline = Color(0xFF7D6EC2),
+        outlineVariant = Color(0xFF45397A),
     )
 
     // Vivid tangerine -> hot coral-pink gradient.
@@ -492,31 +492,31 @@ object SmailColorPalettes {
     )
 
     private val SunsetDark = darkColorScheme(
-        primary = Color(0xFFFF6B96),
-        onPrimary = Color(0xFF4C001C),
-        primaryContainer = Color(0xFF8A0E39),
-        onPrimaryContainer = Color(0xFFFFD0DF),
-        secondary = Color(0xFFFFB24D),
-        onSecondary = Color(0xFF3D2000),
-        secondaryContainer = Color(0xFF693900),
-        onSecondaryContainer = Color(0xFFFFDFB8),
-        tertiary = Color(0xFFFF8C66),
-        onTertiary = Color(0xFF4D1500),
-        tertiaryContainer = Color(0xFF7D2709),
-        onTertiaryContainer = Color(0xFFFFDAD0),
-        background = Color(0xFF200912),
-        onBackground = Color(0xFFFFECEF),
-        surface = Color(0xFF1D0B12),
-        onSurface = Color(0xFFFFECEF),
-        surfaceVariant = Color(0xFF4F2834),
-        onSurfaceVariant = Color(0xFFE6BAC4),
-        surfaceContainerLowest = Color(0xFF14060B),
-        surfaceContainerLow = Color(0xFF261018),
-        surfaceContainer = Color(0xFF301620),
-        surfaceContainerHigh = Color(0xFF3C1D29),
-        surfaceContainerHighest = Color(0xFF4A2533),
-        outline = Color(0xFFA86C7B),
-        outlineVariant = Color(0xFF663847),
+        primary = Color(0xFFFF6E9A),
+        onPrimary = Color(0xFF4A001A),
+        primaryContainer = Color(0xFF7D1138),
+        onPrimaryContainer = Color(0xFFFFD4E2),
+        secondary = Color(0xFFFFBE55),
+        onSecondary = Color(0xFF3A1E00),
+        secondaryContainer = Color(0xFF5E3405),
+        onSecondaryContainer = Color(0xFFFFE2BD),
+        tertiary = Color(0xFFFF916E),
+        onTertiary = Color(0xFF4A1400),
+        tertiaryContainer = Color(0xFF70240C),
+        onTertiaryContainer = Color(0xFFFFDCD2),
+        background = Color(0xFF160B12),
+        onBackground = Color(0xFFFAEDF0),
+        surface = Color(0xFF170D14),
+        onSurface = Color(0xFFFAEDF0),
+        surfaceVariant = Color(0xFF38202B),
+        onSurfaceVariant = Color(0xFFE0BEC8),
+        surfaceContainerLowest = Color(0xFF12090F),
+        surfaceContainerLow = Color(0xFF1D1119),
+        surfaceContainer = Color(0xFF251620),
+        surfaceContainerHigh = Color(0xFF2F1D29),
+        surfaceContainerHighest = Color(0xFF3A2533),
+        outline = Color(0xFFA86F82),
+        outlineVariant = Color(0xFF5C3546),
     )
 
     // Electric turquoise -> royal blue-violet northern lights gradient.
@@ -549,31 +549,31 @@ object SmailColorPalettes {
     )
 
     private val AuroraDark = darkColorScheme(
-        primary = Color(0xFF2BFFDC),
-        onPrimary = Color(0xFF002621),
-        primaryContainer = Color(0xFF005248),
-        onPrimaryContainer = Color(0xFF9CF7E8),
-        secondary = Color(0xFF9EAAFF),
-        onSecondary = Color(0xFF0D1B82),
-        secondaryContainer = Color(0xFF2637B5),
-        onSecondaryContainer = Color(0xFFD9DFFF),
-        tertiary = Color(0xFF66D4FF),
-        onTertiary = Color(0xFF00354C),
-        tertiaryContainer = Color(0xFF004E6E),
-        onTertiaryContainer = Color(0xFFC2E8FF),
-        background = Color(0xFF041620),
-        onBackground = Color(0xFFE5FAFC),
-        surface = Color(0xFF071722),
-        onSurface = Color(0xFFE5FAFC),
-        surfaceVariant = Color(0xFF1F3E4D),
-        onSurfaceVariant = Color(0xFFB4DAE6),
-        surfaceContainerLowest = Color(0xFF030F17),
-        surfaceContainerLow = Color(0xFF0C202E),
-        surfaceContainer = Color(0xFF112838),
-        surfaceContainerHigh = Color(0xFF193347),
-        surfaceContainerHighest = Color(0xFF224057),
-        outline = Color(0xFF5D8DA3),
-        outlineVariant = Color(0xFF2D5369),
+        primary = Color(0xFF33FFE0),
+        onPrimary = Color(0xFF00241F),
+        primaryContainer = Color(0xFF004F45),
+        onPrimaryContainer = Color(0xFFA8FAF0),
+        secondary = Color(0xFFA3AEFF),
+        onSecondary = Color(0xFF0C1A7A),
+        secondaryContainer = Color(0xFF2434A6),
+        onSecondaryContainer = Color(0xFFDEE2FF),
+        tertiary = Color(0xFF6ED8FF),
+        onTertiary = Color(0xFF003247),
+        tertiaryContainer = Color(0xFF044A69),
+        onTertiaryContainer = Color(0xFFC9ECFF),
+        background = Color(0xFF07131D),
+        onBackground = Color(0xFFE9F8FA),
+        surface = Color(0xFF0A1620),
+        onSurface = Color(0xFFE9F8FA),
+        surfaceVariant = Color(0xFF1B3342),
+        onSurfaceVariant = Color(0xFFB7D6E3),
+        surfaceContainerLowest = Color(0xFF071018),
+        surfaceContainerLow = Color(0xFF0E1B26),
+        surfaceContainer = Color(0xFF132230),
+        surfaceContainerHigh = Color(0xFF1A2C3D),
+        surfaceContainerHighest = Color(0xFF22384C),
+        outline = Color(0xFF5D92A8),
+        outlineVariant = Color(0xFF2E546B),
     )
 
     // Electric hot-pink -> ultraviolet gradient.
@@ -606,30 +606,30 @@ object SmailColorPalettes {
     )
 
     private val HyperDark = darkColorScheme(
-        primary = Color(0xFFFF6BE6),
-        onPrimary = Color(0xFF4A0040),
-        primaryContainer = Color(0xFF7D006D),
-        onPrimaryContainer = Color(0xFFFCC7FF),
-        secondary = Color(0xFFB79CFF),
-        onSecondary = Color(0xFF24007A),
-        secondaryContainer = Color(0xFF3D19B8),
-        onSecondaryContainer = Color(0xFFE1D8FF),
-        tertiary = Color(0xFFFF7AB8),
-        onTertiary = Color(0xFF4D0024),
-        tertiaryContainer = Color(0xFF870040),
-        onTertiaryContainer = Color(0xFFFFD1E4),
-        background = Color(0xFF1B061E),
-        onBackground = Color(0xFFFAEBF9),
-        surface = Color(0xFF18071E),
-        onSurface = Color(0xFFFAEBF9),
-        surfaceVariant = Color(0xFF46224F),
-        onSurfaceVariant = Color(0xFFDEB7E6),
-        surfaceContainerLowest = Color(0xFF110414),
-        surfaceContainerLow = Color(0xFF220D2A),
-        surfaceContainer = Color(0xFF2B1236),
-        surfaceContainerHigh = Color(0xFF361945),
-        surfaceContainerHighest = Color(0xFF432154),
-        outline = Color(0xFF9E64B0),
-        outlineVariant = Color(0xFF5D316B),
+        primary = Color(0xFFFF73E8),
+        onPrimary = Color(0xFF45003C),
+        primaryContainer = Color(0xFF730A66),
+        onPrimaryContainer = Color(0xFFFFCFFF),
+        secondary = Color(0xFFBA9EFF),
+        onSecondary = Color(0xFF210070),
+        secondaryContainer = Color(0xFF3919A6),
+        onSecondaryContainer = Color(0xFFE5DDFF),
+        tertiary = Color(0xFFFF80BC),
+        onTertiary = Color(0xFF470022),
+        tertiaryContainer = Color(0xFF7D083D),
+        onTertiaryContainer = Color(0xFFFFD6E8),
+        background = Color(0xFF140A1A),
+        onBackground = Color(0xFFF7ECF7),
+        surface = Color(0xFF160D1E),
+        onSurface = Color(0xFFF7ECF7),
+        surfaceVariant = Color(0xFF351E42),
+        onSurfaceVariant = Color(0xFFD9BBE3),
+        surfaceContainerLowest = Color(0xFF100816),
+        surfaceContainerLow = Color(0xFF1B1024),
+        surfaceContainer = Color(0xFF23162F),
+        surfaceContainerHigh = Color(0xFF2D1D3B),
+        surfaceContainerHighest = Color(0xFF38254A),
+        outline = Color(0xFF9E6BB0),
+        outlineVariant = Color(0xFF553369),
     )
 }

@@ -3,11 +3,13 @@ package dev.fraggelabs.smail
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -79,6 +81,19 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
 
+            // Keep system status bar and navigation bar icon contrast synced with in-app theme mode.
+            LaunchedEffect(darkTheme) {
+                val barStyle = if (darkTheme) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle,
+                )
+            }
+
             SmailTheme(
                 darkTheme = darkTheme,
                 dynamicColor = appState.settings.dynamicColor,
@@ -100,7 +115,7 @@ private fun SmailRootNavigation(initialHasAccounts: Boolean) {
         SmailDestination.Onboarding(isAddingAccount = false)
     }
     val backStack = rememberNavBackStack(startDestination)
-    DoubleBackToExitHandler(enabled = backStack.size == 1)
+    val handleRootExitBack = rememberDoubleBackExitHandler()
     RequestNotificationsOnInbox(isAtInbox = backStack.lastOrNull() == SmailDestination.Inbox)
 
     Box(modifier = rememberRootBackdropModifier()) {
@@ -123,6 +138,9 @@ private fun SmailRootNavigation(initialHasAccounts: Boolean) {
             },
             entryProvider = entryProvider {
                 entry<SmailDestination.Onboarding> { route ->
+                    if (!route.isAddingAccount) {
+                        BackHandler(enabled = true, onBack = handleRootExitBack)
+                    }
                     OnboardingScreen(
                         isAddingAccount = route.isAddingAccount,
                         onCompleted = {
@@ -141,6 +159,7 @@ private fun SmailRootNavigation(initialHasAccounts: Boolean) {
                         onOpenMessage = { messageId -> backStack.add(SmailDestination.Reader(messageId)) },
                         onComposeNew = { accountId -> backStack.add(SmailDestination.Composer(accountId)) },
                         onOpenSettings = { backStack.add(SmailDestination.Settings) },
+                        onRootBackPress = handleRootExitBack,
                     )
                 }
                 entry<SmailDestination.Reader> { route ->
@@ -182,6 +201,22 @@ private fun SmailRootNavigation(initialHasAccounts: Boolean) {
 }
 
 @Composable
+private fun rememberDoubleBackExitHandler(): () -> Unit {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    var lastBackPressAtMs by remember { mutableLongStateOf(0L) }
+    return {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBackPressAtMs <= EXIT_BACK_WINDOW_MS) {
+            activity?.finish()
+        } else {
+            lastBackPressAtMs = now
+            Toast.makeText(context, "Press back again to exit", Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
+@Composable
 private fun rememberRootBackdropModifier(): Modifier {
     val backdropBrush = LocalThemeBackdropBrush.current
     return if (backdropBrush != null) {
@@ -192,23 +227,6 @@ private fun rememberRootBackdropModifier(): Modifier {
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-    }
-}
-
-@Composable
-private fun DoubleBackToExitHandler(enabled: Boolean) {
-    val context = LocalContext.current
-    val activity = context as? Activity
-    var lastBackPressAtMs by remember { mutableLongStateOf(0L) }
-
-    BackHandler(enabled = enabled) {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastBackPressAtMs <= EXIT_BACK_WINDOW_MS) {
-            activity?.finish()
-        } else {
-            lastBackPressAtMs = now
-            Toast.makeText(context, "Press back again to exit", Toast.LENGTH_SHORT).show()
-        }
     }
 }
 

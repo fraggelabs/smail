@@ -2,6 +2,7 @@ package dev.fraggelabs.smail.ui.inbox
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -29,23 +30,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Inbox
-import androidx.compose.material.icons.outlined.MarkEmailRead
-import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,8 +60,10 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -72,6 +78,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,9 +92,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -97,16 +108,23 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.fraggelabs.smail.R
 import dev.fraggelabs.smail.domain.model.MailFolder
 import dev.fraggelabs.smail.domain.model.MailFolderRole
+import dev.fraggelabs.smail.domain.model.MailLabel
 import dev.fraggelabs.smail.domain.model.MessageSummary
+import dev.fraggelabs.smail.ui.components.CreateOrEditLabelDialog
 import dev.fraggelabs.smail.ui.components.EmptyStateView
 import dev.fraggelabs.smail.ui.components.HardenedWebViewPool
+import dev.fraggelabs.smail.ui.components.LabelPickerSheet
+import dev.fraggelabs.smail.ui.components.LabelPillRow
 import dev.fraggelabs.smail.ui.components.MoveToFolderSheet
 import dev.fraggelabs.smail.ui.components.RelativeTimeFormatter
 import dev.fraggelabs.smail.ui.components.SenderMonogramAvatar
+import dev.fraggelabs.smail.ui.components.SmailHaptics
 import dev.fraggelabs.smail.ui.components.folderIconForRole
 import dev.fraggelabs.smail.ui.theme.LocalIsDarkTheme
 import dev.fraggelabs.smail.ui.theme.smailScaffoldContainerColor
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -119,17 +137,12 @@ fun InboxScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val view = LocalView.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var actionSheetMessage by remember { mutableStateOf<MessageSummary?>(null) }
-    var moveSheetMessage by remember { mutableStateOf<MessageSummary?>(null) }
-
-    val isFabExpanded by remember {
-        derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 60 }
-    }
+    var overlays by remember { mutableStateOf(InboxOverlayState()) }
 
     InboxBackHandler(
         drawerState = drawerState,
@@ -139,14 +152,12 @@ fun InboxScreen(
         onRootBackPress = onRootBackPress,
     )
 
-    LaunchedEffect(Unit) {
-        HardenedWebViewPool.prewarm(context)
-        viewModel.effects.collect { effect ->
-            when (effect) {
-                is InboxEffect.ShowSnackbar -> snackbarHostState.showSnackbar(effect.message)
-            }
-        }
-    }
+    InboxEffectsCollector(
+        viewModel = viewModel,
+        snackbarHostState = snackbarHostState,
+        onPrewarm = { HardenedWebViewPool.prewarm(context) },
+        onUndoHaptic = { SmailHaptics.subtleTick(view) },
+    )
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -165,9 +176,22 @@ fun InboxScreen(
                     viewModel.onIntent(InboxIntent.SelectStarred)
                     scope.launch { drawerState.close() }
                 },
+                onSelectLabel = { id ->
+                    viewModel.onIntent(InboxIntent.SelectLabel(id))
+                    scope.launch { drawerState.close() }
+                },
                 onCreateFolderClick = {
                     scope.launch { drawerState.close() }
-                    showCreateFolderDialog = true
+                    overlays = overlays.copy(showCreateFolder = true)
+                },
+                onCreateLabelClick = {
+                    scope.launch { drawerState.close() }
+                    overlays = overlays.copy(showCreateLabel = true)
+                },
+                onEditLabel = { label ->
+                    SmailHaptics.longPress(view)
+                    scope.launch { drawerState.close() }
+                    overlays = overlays.copy(editingLabel = label)
                 },
                 onOpenSettings = {
                     scope.launch { drawerState.close() }
@@ -180,33 +204,82 @@ fun InboxScreen(
             state = state,
             listState = listState,
             snackbarHostState = snackbarHostState,
-            isFabExpanded = isFabExpanded,
             onMenuClick = { scope.launch { drawerState.open() } },
             onComposeNew = onComposeNew,
             onOpenMessage = onOpenMessage,
-            onLongPressMessage = { actionSheetMessage = it },
+            onLongPressMessage = {
+                SmailHaptics.longPress(view)
+                overlays = overlays.copy(actionSheetMessage = it)
+            },
+            onSwipeMoveMessage = { overlays = overlays.copy(moveSheetMessage = it) },
+            onEmptyTrashClick = { overlays = overlays.copy(showEmptyTrash = true) },
             onIntent = viewModel::onIntent,
         )
     }
 
     InboxModalsHost(
         state = state,
-        showCreateFolderDialog = showCreateFolderDialog,
-        actionSheetMessage = actionSheetMessage,
-        moveSheetMessage = moveSheetMessage,
-        onDismissCreateFolder = { showCreateFolderDialog = false },
-        onCreateFolder = { name ->
-            showCreateFolderDialog = false
-            viewModel.onIntent(InboxIntent.CreateFolder(name))
+        overlays = overlays,
+        onUpdateOverlays = { overlays = it },
+        onConfirmEmptyTrash = {
+            SmailHaptics.confirm(view)
+            overlays = overlays.copy(showEmptyTrash = false)
+            viewModel.onIntent(InboxIntent.EmptyTrash)
         },
-        onDismissActionSheet = { actionSheetMessage = null },
-        onOpenMoveFromAction = { msg ->
-            actionSheetMessage = null
-            moveSheetMessage = msg
-        },
-        onDismissMoveSheet = { moveSheetMessage = null },
         onIntent = viewModel::onIntent,
     )
+}
+
+private data class InboxOverlayState(
+    val showCreateFolder: Boolean = false,
+    val showEmptyTrash: Boolean = false,
+    val actionSheetMessage: MessageSummary? = null,
+    val moveSheetMessage: MessageSummary? = null,
+    val labelSheetMessageId: String? = null,
+    val showCreateLabel: Boolean = false,
+    val editingLabel: MailLabel? = null,
+)
+
+@Composable
+private fun InboxEffectsCollector(
+    viewModel: InboxViewModel,
+    snackbarHostState: SnackbarHostState,
+    onPrewarm: () -> Unit,
+    onUndoHaptic: () -> Unit,
+) {
+    LaunchedEffect(Unit) {
+        onPrewarm()
+        var activeSnackbarJob: Job? = null
+        viewModel.effects.collect { effect ->
+            when (effect) {
+                is InboxEffect.ShowSnackbar -> {
+                    activeSnackbarJob?.cancel()
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    activeSnackbarJob = launch {
+                        snackbarHostState.showSnackbar(effect.message)
+                    }
+                }
+                is InboxEffect.ShowUndoTrash -> {
+                    activeSnackbarJob?.cancel()
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    activeSnackbarJob = launch {
+                        val result = snackbarHostState.showSnackbar(
+                            message = effect.message,
+                            actionLabel = "Undo",
+                            withDismissAction = false,
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (result == SnackbarResult.ActionPerformed) {
+                            onUndoHaptic()
+                            viewModel.onIntent(InboxIntent.UndoTrash(effect.messageId))
+                        } else {
+                            viewModel.onIntent(InboxIntent.CommitTrash(effect.messageId))
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -214,13 +287,17 @@ private fun InboxMainScaffold(
     state: InboxUiState,
     listState: androidx.compose.foundation.lazy.LazyListState,
     snackbarHostState: SnackbarHostState,
-    isFabExpanded: Boolean,
     onMenuClick: () -> Unit,
     onComposeNew: (accountId: String) -> Unit,
     onOpenMessage: (String) -> Unit,
     onLongPressMessage: (MessageSummary) -> Unit,
+    onSwipeMoveMessage: (MessageSummary) -> Unit,
+    onEmptyTrashClick: () -> Unit,
     onIntent: (InboxIntent) -> Unit,
 ) {
+    val isFabExpanded by remember {
+        derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 60 }
+    }
     Scaffold(
         containerColor = smailScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -249,6 +326,8 @@ private fun InboxMainScaffold(
             onIntent = onIntent,
             onOpenMessage = onOpenMessage,
             onLongPressMessage = onLongPressMessage,
+            onSwipeMoveMessage = onSwipeMoveMessage,
+            onEmptyTrashClick = onEmptyTrashClick,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
@@ -259,55 +338,74 @@ private fun InboxMainScaffold(
 @Composable
 private fun InboxModalsHost(
     state: InboxUiState,
-    showCreateFolderDialog: Boolean,
-    actionSheetMessage: MessageSummary?,
-    moveSheetMessage: MessageSummary?,
-    onDismissCreateFolder: () -> Unit,
-    onCreateFolder: (String) -> Unit,
-    onDismissActionSheet: () -> Unit,
-    onOpenMoveFromAction: (MessageSummary) -> Unit,
-    onDismissMoveSheet: () -> Unit,
+    overlays: InboxOverlayState,
+    onUpdateOverlays: (InboxOverlayState) -> Unit,
+    onConfirmEmptyTrash: () -> Unit,
     onIntent: (InboxIntent) -> Unit,
 ) {
-    if (showCreateFolderDialog) {
+    if (overlays.showCreateFolder) {
         CreateFolderDialog(
             isCreating = state.isCreatingFolder,
-            onCreate = onCreateFolder,
-            onDismiss = onDismissCreateFolder,
+            onCreate = { name ->
+                onUpdateOverlays(overlays.copy(showCreateFolder = false))
+                onIntent(InboxIntent.CreateFolder(name))
+            },
+            onDismiss = { onUpdateOverlays(overlays.copy(showCreateFolder = false)) },
         )
     }
 
-    actionSheetMessage?.let { msg ->
+    if (overlays.showEmptyTrash) {
+        EmptyTrashConfirmDialog(
+            messageCount = state.messages.size,
+            isEmptying = state.isEmptyingTrash,
+            onConfirm = onConfirmEmptyTrash,
+            onDismiss = { onUpdateOverlays(overlays.copy(showEmptyTrash = false)) },
+        )
+    }
+
+    overlays.actionSheetMessage?.let { msg ->
         MessageQuickActionsSheet(
             message = msg,
-            onMoveToFolder = { onOpenMoveFromAction(msg) },
+            onMoveToFolder = {
+                onUpdateOverlays(overlays.copy(actionSheetMessage = null, moveSheetMessage = msg))
+            },
+            onEditLabels = {
+                onUpdateOverlays(overlays.copy(actionSheetMessage = null, labelSheetMessageId = msg.id))
+            },
             onToggleStar = {
-                onDismissActionSheet()
+                onUpdateOverlays(overlays.copy(actionSheetMessage = null))
                 onIntent(InboxIntent.ToggleStar(msg))
             },
             onToggleRead = {
-                onDismissActionSheet()
+                onUpdateOverlays(overlays.copy(actionSheetMessage = null))
                 onIntent(InboxIntent.ToggleRead(msg))
             },
             onDelete = {
-                onDismissActionSheet()
+                onUpdateOverlays(overlays.copy(actionSheetMessage = null))
                 onIntent(InboxIntent.DeleteMessage(msg))
             },
-            onDismiss = onDismissActionSheet,
+            onDismiss = { onUpdateOverlays(overlays.copy(actionSheetMessage = null)) },
         )
     }
 
-    moveSheetMessage?.let { msg ->
+    overlays.moveSheetMessage?.let { msg ->
         MoveToFolderSheet(
             folders = state.folders,
             excludeFolderId = msg.folderId,
             onSelectFolder = { folder ->
-                onDismissMoveSheet()
+                onUpdateOverlays(overlays.copy(moveSheetMessage = null))
                 onIntent(InboxIntent.MoveMessage(msg, folder))
             },
-            onDismiss = onDismissMoveSheet,
+            onDismiss = { onUpdateOverlays(overlays.copy(moveSheetMessage = null)) },
         )
     }
+
+    InboxLabelModalsHost(
+        state = state,
+        overlays = overlays,
+        onUpdateOverlays = onUpdateOverlays,
+        onIntent = onIntent,
+    )
 
     if (state.showReauthPrompt) {
         KeystoreRecoverySheet(
@@ -317,6 +415,56 @@ private fun InboxModalsHost(
             errorMessage = state.reauthError,
             onPasswordChange = { onIntent(InboxIntent.UpdateReauthPassword(it)) },
             onSubmit = { onIntent(InboxIntent.SubmitReauth) },
+        )
+    }
+}
+
+@Composable
+private fun InboxLabelModalsHost(
+    state: InboxUiState,
+    overlays: InboxOverlayState,
+    onUpdateOverlays: (InboxOverlayState) -> Unit,
+    onIntent: (InboxIntent) -> Unit,
+) {
+    overlays.labelSheetMessageId?.let { msgId ->
+        val liveMessage = state.messages.firstOrNull { it.id == msgId }
+            ?: state.searchResults.firstOrNull { it.id == msgId }
+        val assignedIds = liveMessage?.labels?.map { it.id }?.toSet().orEmpty()
+        LabelPickerSheet(
+            labels = state.labels,
+            assignedLabelIds = assignedIds,
+            onToggleLabel = { label, assigned ->
+                onIntent(InboxIntent.ToggleMessageLabel(msgId, label.id, assigned))
+            },
+            onCreateLabelClick = {
+                onUpdateOverlays(overlays.copy(labelSheetMessageId = null, showCreateLabel = true))
+            },
+            onDismiss = { onUpdateOverlays(overlays.copy(labelSheetMessageId = null)) },
+        )
+    }
+
+    if (overlays.showCreateLabel) {
+        CreateOrEditLabelDialog(
+            onSave = { name, colorArgb ->
+                onUpdateOverlays(overlays.copy(showCreateLabel = false))
+                onIntent(InboxIntent.CreateLabel(name, colorArgb))
+            },
+            onDismiss = { onUpdateOverlays(overlays.copy(showCreateLabel = false)) },
+        )
+    }
+
+    overlays.editingLabel?.let { label ->
+        CreateOrEditLabelDialog(
+            initialLabel = label,
+            onSave = { name, colorArgb ->
+                onUpdateOverlays(overlays.copy(editingLabel = null))
+                onIntent(InboxIntent.UpdateLabel(label.id, name, colorArgb))
+            },
+            onDelete = {
+                onUpdateOverlays(overlays.copy(editingLabel = null))
+                onIntent(InboxIntent.DeleteLabel(label.id))
+            },
+            onDismiss = { onUpdateOverlays(overlays.copy(editingLabel = null)) },
         )
     }
 }
@@ -361,19 +509,32 @@ private fun InboxBodyContent(
     onIntent: (InboxIntent) -> Unit,
     onOpenMessage: (String) -> Unit,
     onLongPressMessage: (MessageSummary) -> Unit,
+    onSwipeMoveMessage: (MessageSummary) -> Unit,
+    onEmptyTrashClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val view = LocalView.current
     val isFilteringSearch = state.isSearchActive && state.searchQuery.isNotBlank()
     val displayedMessages = if (isFilteringSearch) state.searchResults else state.messages
+    val showEmptyTrashBanner = state.activeFolder?.role == MailFolderRole.TRASH &&
+        !state.isViewingStarred &&
+        state.activeLabel == null &&
+        !isFilteringSearch &&
+        displayedMessages.isNotEmpty()
+
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
-        onRefresh = { onIntent(InboxIntent.Refresh) },
+        onRefresh = {
+            SmailHaptics.refreshStart(view)
+            onIntent(InboxIntent.Refresh)
+        },
         modifier = modifier,
     ) {
         if (displayedMessages.isEmpty()) {
             InboxEmptyState(
                 isFilteringSearch = isFilteringSearch,
                 isViewingStarred = state.isViewingStarred,
+                activeLabel = state.activeLabel,
                 folderName = state.activeFolder?.displayName ?: "Inbox",
                 onRefresh = { onIntent(InboxIntent.Refresh) },
             )
@@ -387,14 +548,29 @@ private fun InboxBodyContent(
                     .fillMaxSize()
                     .preferredFrameRate(FrameRateCategory.High),
             ) {
+                if (showEmptyTrashBanner) {
+                    item(key = "empty_trash_banner") {
+                        EmptyTrashBanner(
+                            isEmptying = state.isEmptyingTrash,
+                            onEmptyTrashClick = onEmptyTrashClick,
+                        )
+                    }
+                }
                 items(displayedMessages, key = { it.id }) { message ->
                     SwipeableMessageRow(
                         message = message,
                         isDarkTheme = isDarkTheme,
                         onClick = { onOpenMessage(message.id) },
                         onLongClick = { onLongPressMessage(message) },
-                        onToggleRead = { onIntent(InboxIntent.ToggleRead(message)) },
-                        onToggleStar = { onIntent(InboxIntent.ToggleStar(message)) },
+                        onMoveToFolder = { onSwipeMoveMessage(message) },
+                        onToggleStar = {
+                            if (message.isFlagged) {
+                                SmailHaptics.subtleTick(view)
+                            } else {
+                                SmailHaptics.confirm(view)
+                            }
+                            onIntent(InboxIntent.ToggleStar(message))
+                        },
                         onDelete = { onIntent(InboxIntent.DeleteMessage(message)) },
                         modifier = Modifier.animateItem(),
                     )
@@ -405,35 +581,103 @@ private fun InboxBodyContent(
 }
 
 @Composable
+private fun EmptyTrashBanner(
+    isEmptying: Boolean,
+    onEmptyTrashClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.DeleteSweep,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = "Deleted messages",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.weight(1f),
+            )
+            FilledTonalButton(
+                onClick = onEmptyTrashClick,
+                enabled = !isEmptying,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) {
+                Text(if (isEmptying) "Emptying..." else "Empty Trash")
+            }
+        }
+    }
+}
+
+private data class EmptyStateSpec(
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val title: String,
+    val subtitle: String,
+    val showRefresh: Boolean,
+)
+
+private fun resolveEmptyStateSpec(
+    isFilteringSearch: Boolean,
+    isViewingStarred: Boolean,
+    activeLabel: MailLabel?,
+    folderName: String,
+): EmptyStateSpec = when {
+    isFilteringSearch -> EmptyStateSpec(
+        icon = Icons.Outlined.Search,
+        title = "No matching messages",
+        subtitle = "Offline search checks subjects, senders, recipients, and downloaded message bodies.",
+        showRefresh = false,
+    )
+    activeLabel != null -> EmptyStateSpec(
+        icon = Icons.AutoMirrored.Outlined.Label,
+        title = "No messages with \"${activeLabel.displayName}\"",
+        subtitle = "Assign this label from the message reader or by long-pressing any email.",
+        showRefresh = false,
+    )
+    isViewingStarred -> EmptyStateSpec(
+        icon = Icons.Outlined.StarBorder,
+        title = "No starred messages",
+        subtitle = "Tap the star on any important email to keep it handy here.",
+        showRefresh = false,
+    )
+    else -> EmptyStateSpec(
+        icon = Icons.Outlined.Inbox,
+        title = "All caught up",
+        subtitle = "Pull down to check for new mail in $folderName.",
+        showRefresh = true,
+    )
+}
+
+@Composable
 private fun InboxEmptyState(
     isFilteringSearch: Boolean,
     isViewingStarred: Boolean,
+    activeLabel: MailLabel?,
     folderName: String,
     onRefresh: () -> Unit,
 ) {
-    val icon = when {
-        isFilteringSearch -> Icons.Outlined.Search
-        isViewingStarred -> Icons.Outlined.StarBorder
-        else -> Icons.Outlined.Inbox
-    }
-    val title = when {
-        isFilteringSearch -> "No matching messages"
-        isViewingStarred -> "No starred messages"
-        else -> "All caught up"
-    }
-    val subtitle = when {
-        isFilteringSearch ->
-            "Offline search checks subjects, senders, recipients, and downloaded message bodies."
-        isViewingStarred -> "Tap the star on any important email to keep it handy here."
-        else -> "Pull down to check for new mail in $folderName."
-    }
-    val showRefresh = !isFilteringSearch && !isViewingStarred
+    val spec = resolveEmptyStateSpec(isFilteringSearch, isViewingStarred, activeLabel, folderName)
     EmptyStateView(
-        icon = icon,
-        title = title,
-        subtitle = subtitle,
-        actionLabel = if (showRefresh) "Check now" else null,
-        onAction = if (showRefresh) onRefresh else null,
+        icon = spec.icon,
+        title = spec.title,
+        subtitle = spec.subtitle,
+        actionLabel = if (spec.showRefresh) "Check now" else null,
+        onAction = if (spec.showRefresh) onRefresh else null,
     )
 }
 
@@ -526,70 +770,62 @@ private fun SwipeableMessageRow(
     isDarkTheme: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onToggleRead: () -> Unit,
+    onMoveToFolder: () -> Unit,
     onToggleStar: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val dismissState = rememberSwipeToDismissBoxState()
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    var cardWidthPx by remember { mutableIntStateOf(0) }
+    var peakDragPx by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(dismissState.currentValue) {
-        when (dismissState.currentValue) {
-            SwipeToDismissBoxValue.StartToEnd -> {
-                onToggleRead()
-                dismissState.snapTo(SwipeToDismissBoxValue.Settled)
-            }
-            SwipeToDismissBoxValue.EndToStart -> {
-                onDelete()
-                dismissState.snapTo(SwipeToDismissBoxValue.Settled)
-            }
-            SwipeToDismissBoxValue.Settled -> Unit
+    // High 42% positional threshold prevents accidental swipes while scrolling vertically.
+    val dismissState = rememberSwipeToDismissBoxState(
+        positionalThreshold = { totalDistance -> totalDistance * SWIPE_THRESHOLD_FRACTION },
+    )
+
+    val currentOffsetPx = runCatching { abs(dismissState.requireOffset()) }.getOrDefault(0f)
+    if (currentOffsetPx > peakDragPx) {
+        peakDragPx = currentOffsetPx
+    } else if (dismissState.dismissDirection == SwipeToDismissBoxValue.Settled && currentOffsetPx == 0f) {
+        peakDragPx = 0f
+    }
+
+    val isArmed = dismissState.targetValue != SwipeToDismissBoxValue.Settled
+    var wasArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(isArmed) {
+        if (isArmed && !wasArmed) {
+            SmailHaptics.swipeThresholdActivate(view)
+        } else if (!isArmed && wasArmed && dismissState.dismissDirection != SwipeToDismissBoxValue.Settled) {
+            SmailHaptics.swipeThresholdDeactivate(view)
         }
+        wasArmed = isArmed
     }
 
     SwipeToDismissBox(
         state = dismissState,
-        modifier = modifier.clip(RoundedCornerShape(18.dp)),
-        backgroundContent = {
-            val direction = dismissState.dismissDirection
-            val bgColor by animateColorAsState(
-                targetValue = when (direction) {
-                    SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
-                    SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
-                    SwipeToDismissBoxValue.Settled -> Color.Transparent
-                },
-                label = "swipe_bg",
-            )
-            val alignment = if (direction == SwipeToDismissBoxValue.StartToEnd) {
-                Alignment.CenterStart
-            } else {
-                Alignment.CenterEnd
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawBehind { drawRect(bgColor) }
-                    .padding(horizontal = 24.dp),
-                contentAlignment = alignment,
-            ) {
-                if (direction == SwipeToDismissBoxValue.StartToEnd) {
-                    Icon(
-                        imageVector = if (message.isRead) {
-                            Icons.Outlined.MarkEmailUnread
-                        } else {
-                            Icons.Outlined.MarkEmailRead
-                        },
-                        contentDescription = "Toggle read",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                } else if (direction == SwipeToDismissBoxValue.EndToStart) {
-                    Icon(
-                        imageVector = Icons.Outlined.Delete,
-                        contentDescription = "Delete",
-                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                    )
+        onDismiss = { direction ->
+            val minCommitPx = cardWidthPx * SWIPE_MIN_COMMIT_FRACTION
+            val committed = cardWidthPx == 0 || peakDragPx >= minCommitPx
+            peakDragPx = 0f
+            scope.launch { dismissState.reset() }
+            if (committed) {
+                when (direction) {
+                    SwipeToDismissBoxValue.StartToEnd -> onMoveToFolder()
+                    SwipeToDismissBoxValue.EndToStart -> onDelete()
+                    SwipeToDismissBoxValue.Settled -> Unit
                 }
             }
+        },
+        modifier = modifier
+            .onSizeChanged { cardWidthPx = it.width }
+            .clip(RoundedCornerShape(18.dp)),
+        backgroundContent = {
+            SwipeRowBackground(
+                direction = dismissState.dismissDirection,
+                isArmed = isArmed,
+            )
         },
         content = {
             MessageRowContent(
@@ -602,6 +838,78 @@ private fun SwipeableMessageRow(
         },
     )
 }
+
+@Composable
+private fun SwipeRowBackground(
+    direction: SwipeToDismissBoxValue,
+    isArmed: Boolean,
+) {
+    val bgColor by animateColorAsState(
+        targetValue = when (direction) {
+            SwipeToDismissBoxValue.StartToEnd -> if (isArmed) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.primaryContainer
+            }
+            SwipeToDismissBoxValue.EndToStart -> if (isArmed) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.errorContainer
+            }
+            SwipeToDismissBoxValue.Settled -> Color.Transparent
+        },
+        label = "swipe_bg",
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (isArmed) 1.2f else 0.92f,
+        label = "swipe_icon_scale",
+    )
+    val alignment = if (direction == SwipeToDismissBoxValue.StartToEnd) {
+        Alignment.CenterStart
+    } else {
+        Alignment.CenterEnd
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind { drawRect(bgColor) }
+            .padding(horizontal = 24.dp),
+        contentAlignment = alignment,
+    ) {
+        if (direction == SwipeToDismissBoxValue.StartToEnd) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.DriveFileMove,
+                contentDescription = "Move to folder",
+                tint = if (isArmed) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                },
+                modifier = Modifier.graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                },
+            )
+        } else if (direction == SwipeToDismissBoxValue.EndToStart) {
+            Icon(
+                imageVector = Icons.Outlined.Delete,
+                contentDescription = "Delete",
+                tint = if (isArmed) {
+                    MaterialTheme.colorScheme.onError
+                } else {
+                    MaterialTheme.colorScheme.onErrorContainer
+                },
+                modifier = Modifier.graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                },
+            )
+        }
+    }
+}
+
+private const val SWIPE_THRESHOLD_FRACTION = 0.42f
+private const val SWIPE_MIN_COMMIT_FRACTION = 0.34f
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -680,6 +988,10 @@ private fun MessageRowContent(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                        if (message.labels.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            LabelPillRow(labels = message.labels, maxVisible = 3)
                         }
                     }
                     StarToggleButton(
@@ -766,7 +1078,10 @@ private fun FolderDrawerContent(
     onSelectAccount: (String) -> Unit,
     onSelectFolder: (String) -> Unit,
     onSelectStarred: () -> Unit,
+    onSelectLabel: (String) -> Unit,
     onCreateFolderClick: () -> Unit,
+    onCreateLabelClick: () -> Unit,
+    onEditLabel: (MailLabel) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     ModalDrawerSheet(
@@ -789,6 +1104,7 @@ private fun FolderDrawerContent(
         val customFolders = remember(state.folders) {
             state.folders.filter { it.role == MailFolderRole.CUSTOM }
         }
+        val isViewingFolder = !state.isViewingStarred && state.activeLabel == null
 
         Column(
             modifier = Modifier
@@ -798,13 +1114,13 @@ private fun FolderDrawerContent(
             inboxFolder?.let { inbox ->
                 FolderDrawerItem(
                     folder = inbox,
-                    selected = !state.isViewingStarred && inbox.id == state.activeFolder?.id,
+                    selected = isViewingFolder && inbox.id == state.activeFolder?.id,
                     onClick = { onSelectFolder(inbox.id) },
                 )
             }
 
             StarredDrawerItem(
-                selected = state.isViewingStarred,
+                selected = state.isViewingStarred && state.activeLabel == null,
                 starredCount = state.starredCount,
                 onClick = onSelectStarred,
             )
@@ -812,38 +1128,25 @@ private fun FolderDrawerContent(
             otherStandardFolders.forEach { folder ->
                 FolderDrawerItem(
                     folder = folder,
-                    selected = !state.isViewingStarred && folder.id == state.activeFolder?.id,
+                    selected = isViewingFolder && folder.id == state.activeFolder?.id,
                     onClick = { onSelectFolder(folder.id) },
                 )
             }
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 24.dp, end = 12.dp),
-            ) {
-                Text(
-                    text = "Folders",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onCreateFolderClick) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("New")
-                }
-            }
+            DrawerCustomFoldersSection(
+                customFolders = customFolders,
+                activeFolderId = if (isViewingFolder) state.activeFolder?.id else null,
+                onSelectFolder = onSelectFolder,
+                onCreateFolderClick = onCreateFolderClick,
+            )
 
-            customFolders.forEach { folder ->
-                FolderDrawerItem(
-                    folder = folder,
-                    selected = !state.isViewingStarred && folder.id == state.activeFolder?.id,
-                    onClick = { onSelectFolder(folder.id) },
-                )
-            }
+            DrawerLabelsSection(
+                labels = state.labels,
+                activeLabelId = state.activeLabel?.id,
+                onSelectLabel = onSelectLabel,
+                onCreateLabelClick = onCreateLabelClick,
+                onEditLabel = onEditLabel,
+            )
         }
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
@@ -855,6 +1158,142 @@ private fun FolderDrawerContent(
             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
         )
         Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun DrawerCustomFoldersSection(
+    customFolders: List<MailFolder>,
+    activeFolderId: String?,
+    onSelectFolder: (String) -> Unit,
+    onCreateFolderClick: () -> Unit,
+) {
+    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 24.dp, end = 12.dp),
+    ) {
+        Text(
+            text = "Folders",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onCreateFolderClick) {
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("New")
+        }
+    }
+    customFolders.forEach { folder ->
+        FolderDrawerItem(
+            folder = folder,
+            selected = folder.id == activeFolderId,
+            onClick = { onSelectFolder(folder.id) },
+        )
+    }
+}
+
+@Composable
+private fun DrawerLabelsSection(
+    labels: List<MailLabel>,
+    activeLabelId: String?,
+    onSelectLabel: (String) -> Unit,
+    onCreateLabelClick: () -> Unit,
+    onEditLabel: (MailLabel) -> Unit,
+) {
+    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 24.dp, end = 12.dp),
+    ) {
+        Text(
+            text = "Labels",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onCreateLabelClick) {
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("New")
+        }
+    }
+    labels.forEach { label ->
+        LabelDrawerItem(
+            label = label,
+            selected = label.id == activeLabelId,
+            onClick = { onSelectLabel(label.id) },
+            onLongClick = { onEditLabel(label) },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LabelDrawerItem(
+    label: MailLabel,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        Color.Transparent
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = containerColor,
+        modifier = Modifier
+            .padding(NavigationDrawerItemDefaults.ItemPadding)
+            .fillMaxWidth()
+            .height(52.dp)
+            .clip(RoundedCornerShape(28.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 16.dp, end = 24.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(Color(label.colorArgb)),
+            )
+            Spacer(modifier = Modifier.width(14.dp))
+            Text(
+                text = label.displayName,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (label.messageCount > 0) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = label.messageCount.toString(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = contentColor,
+                )
+            }
+        }
     }
 }
 

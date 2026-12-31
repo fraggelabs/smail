@@ -5,9 +5,11 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.fraggelabs.smail.data.AccountRepository
 import dev.fraggelabs.smail.data.MailRepository
+import dev.fraggelabs.smail.data.TrashUndoCoordinator
 import dev.fraggelabs.smail.domain.model.Account
 import dev.fraggelabs.smail.domain.model.MailFolder
 import dev.fraggelabs.smail.domain.model.MailFolderRole
+import dev.fraggelabs.smail.domain.model.MailLabel
 import dev.fraggelabs.smail.domain.model.MessageSummary
 import dev.fraggelabs.smail.domain.model.SyncOutcome
 import dev.fraggelabs.smail.domain.model.VaultHealthState
@@ -31,11 +33,14 @@ data class InboxUiState(
     val activeAccount: Account? = null,
     val folders: List<MailFolder> = emptyList(),
     val activeFolder: MailFolder? = null,
+    val labels: List<MailLabel> = emptyList(),
+    val activeLabel: MailLabel? = null,
     val isViewingStarred: Boolean = false,
     val starredCount: Int = 0,
     val messages: List<MessageSummary> = emptyList(),
     val isRefreshing: Boolean = false,
     val isCreatingFolder: Boolean = false,
+    val isEmptyingTrash: Boolean = false,
     val isSearchActive: Boolean = false,
     val searchQuery: String = "",
     val searchResults: List<MessageSummary> = emptyList(),
@@ -48,19 +53,28 @@ data class InboxUiState(
         get() = vaultHealth is VaultHealthState.RecoveryRequired || activeAccount?.needsReauth == true
 
     val headerTitle: String
-        get() = if (isViewingStarred) "Starred" else activeFolder?.displayName ?: "Inbox"
+        get() = activeLabel?.displayName
+            ?: if (isViewingStarred) "Starred" else activeFolder?.displayName ?: "Inbox"
 }
 
 sealed interface InboxIntent {
     data class SelectAccount(val accountId: String) : InboxIntent
     data class SelectFolder(val folderId: String) : InboxIntent
+    data class SelectLabel(val labelId: String) : InboxIntent
     data object SelectStarred : InboxIntent
     data object Refresh : InboxIntent
     data class ToggleRead(val message: MessageSummary) : InboxIntent
     data class ToggleStar(val message: MessageSummary) : InboxIntent
     data class DeleteMessage(val message: MessageSummary) : InboxIntent
+    data class UndoTrash(val messageId: String) : InboxIntent
+    data class CommitTrash(val messageId: String) : InboxIntent
+    data object EmptyTrash : InboxIntent
     data class MoveMessage(val message: MessageSummary, val targetFolder: MailFolder) : InboxIntent
     data class CreateFolder(val name: String) : InboxIntent
+    data class CreateLabel(val name: String, val colorArgb: Long) : InboxIntent
+    data class UpdateLabel(val labelId: String, val name: String, val colorArgb: Long) : InboxIntent
+    data class DeleteLabel(val labelId: String) : InboxIntent
+    data class ToggleMessageLabel(val messageId: String, val labelId: String, val assigned: Boolean) : InboxIntent
     data class SetSearchActive(val active: Boolean) : InboxIntent
     data class UpdateSearchQuery(val query: String) : InboxIntent
     data class UpdateReauthPassword(val password: String) : InboxIntent
@@ -69,6 +83,7 @@ sealed interface InboxIntent {
 
 sealed interface InboxEffect {
     data class ShowSnackbar(val message: String) : InboxEffect
+    data class ShowUndoTrash(val messageId: String, val message: String) : InboxEffect
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -76,10 +91,12 @@ sealed interface InboxEffect {
 class InboxViewModel @Inject constructor(
     private val accountRepository: AccountRepository,
     private val mailRepository: MailRepository,
+    private val trashUndoCoordinator: TrashUndoCoordinator,
 ) : ViewModel() {
 
     private val selectedAccountId = MutableStateFlow<String?>(null)
     private val selectedFolderId = MutableStateFlow<String?>(null)
+    private val selectedLabelId = MutableStateFlow<String?>(null)
     private val viewingStarred = MutableStateFlow(false)
 
     private val _state = MutableStateFlow(InboxUiState())
@@ -96,34 +113,82 @@ class InboxViewModel @Inject constructor(
     init {
         observeAccountsAndVault()
         observeFoldersAndMessages()
+        observeTrashUndoEvents()
     }
 
     fun onIntent(intent: InboxIntent) {
+        if (handleNavigationIntent(intent)) return
+        if (handleLabelIntent(intent)) return
+        handleMessageAndFolderIntent(intent)
+    }
+
+    private fun handleNavigationIntent(intent: InboxIntent): Boolean {
         when (intent) {
             is InboxIntent.SelectAccount -> {
                 selectedAccountId.value = intent.accountId
                 selectedFolderId.value = null
+                selectedLabelId.value = null
                 viewingStarred.value = false
             }
             is InboxIntent.SelectFolder -> {
                 viewingStarred.value = false
+                selectedLabelId.value = null
                 selectedFolderId.value = intent.folderId
             }
+            is InboxIntent.SelectLabel -> {
+                viewingStarred.value = false
+                selectedLabelId.value = intent.labelId
+            }
             InboxIntent.SelectStarred -> {
+                selectedLabelId.value = null
                 viewingStarred.value = true
             }
             InboxIntent.Refresh -> refreshActiveAccount()
-            is InboxIntent.ToggleRead -> toggleRead(intent.message)
-            is InboxIntent.ToggleStar -> toggleStar(intent.message)
-            is InboxIntent.DeleteMessage -> deleteMessage(intent.message)
-            is InboxIntent.MoveMessage -> moveMessage(intent.message, intent.targetFolder)
-            is InboxIntent.CreateFolder -> createFolder(intent.name)
             is InboxIntent.SetSearchActive -> handleSetSearchActive(intent.active)
             is InboxIntent.UpdateSearchQuery -> updateSearch(intent.query)
             is InboxIntent.UpdateReauthPassword -> _state.update {
                 it.copy(reauthPasswordInput = intent.password, reauthError = null)
             }
             InboxIntent.SubmitReauth -> submitVaultRecovery()
+            else -> return false
+        }
+        return true
+    }
+
+    private fun handleLabelIntent(intent: InboxIntent): Boolean {
+        when (intent) {
+            is InboxIntent.CreateLabel -> createLabel(intent.name, intent.colorArgb)
+            is InboxIntent.UpdateLabel -> updateLabel(intent.labelId, intent.name, intent.colorArgb)
+            is InboxIntent.DeleteLabel -> deleteLabel(intent.labelId)
+            is InboxIntent.ToggleMessageLabel -> viewModelScope.launch {
+                mailRepository.setMessageLabel(intent.messageId, intent.labelId, intent.assigned)
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    private fun handleMessageAndFolderIntent(intent: InboxIntent) {
+        when (intent) {
+            is InboxIntent.ToggleRead -> toggleRead(intent.message)
+            is InboxIntent.ToggleStar -> toggleStar(intent.message)
+            is InboxIntent.DeleteMessage -> deleteMessage(intent.message)
+            is InboxIntent.UndoTrash -> trashUndoCoordinator.undo(intent.messageId)
+            is InboxIntent.CommitTrash -> viewModelScope.launch {
+                trashUndoCoordinator.commit(intent.messageId)
+            }
+            InboxIntent.EmptyTrash -> emptyTrash()
+            is InboxIntent.MoveMessage -> moveMessage(intent.message, intent.targetFolder)
+            is InboxIntent.CreateFolder -> createFolder(intent.name)
+            else -> Unit
+        }
+    }
+
+    private fun observeTrashUndoEvents() {
+        viewModelScope.launch {
+            trashUndoCoordinator.undoEvents.collect { event ->
+                _effects.send(InboxEffect.ShowUndoTrash(event.messageId, event.label))
+            }
         }
     }
 
@@ -171,41 +236,66 @@ class InboxViewModel @Inject constructor(
 
     private fun observeFoldersAndMessages() {
         viewModelScope.launch {
-            val foldersFlow = selectedAccountId.flatMapLatest { accountId ->
-                if (accountId == null) flowOf(emptyList()) else mailRepository.observeFolders(accountId)
-            }
-            val selectionFlow = combine(
-                selectedAccountId,
-                foldersFlow,
-                selectedFolderId,
-                viewingStarred,
-            ) { accountId, folders, chosenFolderId, isStarred ->
-                val active = folders.firstOrNull { it.id == chosenFolderId }
-                    ?: folders.firstOrNull { it.role == MailFolderRole.INBOX }
-                    ?: folders.firstOrNull()
-                FolderSelection(accountId, folders, active, isStarred)
-            }
+            val selectionFlow = buildFolderSelectionFlow()
             selectionFlow.flatMapLatest { sel ->
-                val messagesFlow = when {
-                    sel.isStarred && sel.accountId != null -> mailRepository.observeStarredMessages(sel.accountId)
-                    sel.activeFolder != null -> mailRepository.observeMessages(sel.activeFolder.id)
-                    else -> flowOf(emptyList())
+                combine(observeMessagesForSelection(sel), trashUndoCoordinator.hiddenMessageIds) { msgs, hiddenIds ->
+                    val visible = if (hiddenIds.isEmpty()) msgs else msgs.filterNot { it.id in hiddenIds }
+                    sel to visible
                 }
-                messagesFlow.combine(flowOf(sel)) { msgs, s -> s to msgs }
             }.collect { (sel, messages) ->
-                _state.update {
-                    it.copy(
-                        folders = sel.folders,
-                        activeFolder = sel.activeFolder,
-                        isViewingStarred = sel.isStarred,
-                        messages = messages,
-                    )
-                }
-                if (!sel.isStarred && sel.activeFolder != null) {
-                    syncFolderIfNeverSynced(sel.activeFolder)
-                    scheduleRecentBodyPrefetch(sel.activeFolder.id, messages.firstOrNull()?.id)
-                }
+                applySelectionMessages(sel, messages)
             }
+        }
+    }
+
+    private fun buildFolderSelectionFlow(): kotlinx.coroutines.flow.Flow<FolderSelection> {
+        val foldersFlow = selectedAccountId.flatMapLatest { accountId ->
+            if (accountId == null) flowOf(emptyList()) else mailRepository.observeFolders(accountId)
+        }
+        val labelsFlow = selectedAccountId.flatMapLatest { accountId ->
+            if (accountId == null) flowOf(emptyList()) else mailRepository.observeLabels(accountId)
+        }
+        val baseSelection = combine(
+            selectedAccountId,
+            foldersFlow,
+            selectedFolderId,
+            viewingStarred,
+        ) { accountId, folders, chosenFolderId, isStarred ->
+            val active = folders.firstOrNull { it.id == chosenFolderId }
+                ?: folders.firstOrNull { it.role == MailFolderRole.INBOX }
+                ?: folders.firstOrNull()
+            FolderSelection(accountId, folders, active, emptyList(), null, isStarred)
+        }
+        return combine(baseSelection, labelsFlow, selectedLabelId) { base, labels, chosenLabelId ->
+            val activeLabel = chosenLabelId?.let { id -> labels.firstOrNull { it.id == id } }
+            base.copy(labels = labels, activeLabel = activeLabel)
+        }
+    }
+
+    private fun observeMessagesForSelection(sel: FolderSelection): kotlinx.coroutines.flow.Flow<List<MessageSummary>> {
+        val accountId = sel.accountId ?: return flowOf(emptyList())
+        return when {
+            sel.activeLabel != null -> mailRepository.observeMessagesWithLabel(accountId, sel.activeLabel.id)
+            sel.isStarred -> mailRepository.observeStarredMessages(accountId)
+            sel.activeFolder != null -> mailRepository.observeMessages(accountId, sel.activeFolder.id)
+            else -> flowOf(emptyList())
+        }
+    }
+
+    private fun applySelectionMessages(sel: FolderSelection, messages: List<MessageSummary>) {
+        _state.update {
+            it.copy(
+                folders = sel.folders,
+                activeFolder = sel.activeFolder,
+                labels = sel.labels,
+                activeLabel = sel.activeLabel,
+                isViewingStarred = sel.isStarred,
+                messages = messages,
+            )
+        }
+        if (!sel.isStarred && sel.activeLabel == null && sel.activeFolder != null) {
+            syncFolderIfNeverSynced(sel.activeFolder)
+            scheduleRecentBodyPrefetch(sel.activeFolder.id, messages.firstOrNull()?.id)
         }
     }
 
@@ -213,6 +303,8 @@ class InboxViewModel @Inject constructor(
         val accountId: String?,
         val folders: List<MailFolder>,
         val activeFolder: MailFolder?,
+        val labels: List<MailLabel>,
+        val activeLabel: MailLabel?,
         val isStarred: Boolean,
     )
 
@@ -239,7 +331,11 @@ class InboxViewModel @Inject constructor(
     private fun refreshActiveAccount() {
         val accountId = _state.value.activeAccount?.id ?: return
         if (_state.value.isRefreshing) return
-        val activeFolderId = if (_state.value.isViewingStarred) null else _state.value.activeFolder?.id
+        val activeFolderId = if (_state.value.isViewingStarred || _state.value.activeLabel != null) {
+            null
+        } else {
+            _state.value.activeFolder?.id
+        }
 
         viewModelScope.launch {
             _state.update { it.copy(isRefreshing = true) }
@@ -282,12 +378,31 @@ class InboxViewModel @Inject constructor(
 
     private fun deleteMessage(message: MessageSummary) {
         viewModelScope.launch {
-            val isAlreadyInTrash = _state.value.activeFolder?.role == MailFolderRole.TRASH &&
-                !_state.value.isViewingStarred
-            mailRepository.deleteMessage(message.id)
-            _effects.send(
-                InboxEffect.ShowSnackbar(if (isAlreadyInTrash) "Deleted permanently" else "Moved to Trash"),
-            )
+            val isAlreadyInTrash = mailRepository.isMessageInTrash(message.id)
+            if (isAlreadyInTrash) {
+                mailRepository.deleteMessage(message.id)
+                _effects.send(InboxEffect.ShowSnackbar("Deleted permanently"))
+            } else {
+                trashUndoCoordinator.stageMoveToTrash(message.id)
+            }
+        }
+    }
+
+    private fun emptyTrash() {
+        val accountId = _state.value.activeAccount?.id ?: return
+        if (_state.value.isEmptyingTrash) return
+        viewModelScope.launch {
+            _state.update { it.copy(isEmptyingTrash = true) }
+            runCatching {
+                mailRepository.emptyTrash(accountId)
+            }.onSuccess { count ->
+                _state.update { it.copy(isEmptyingTrash = false) }
+                val msg = if (count > 0) "Trash emptied" else "Trash is already empty"
+                _effects.send(InboxEffect.ShowSnackbar(msg))
+            }.onFailure { err ->
+                _state.update { it.copy(isEmptyingTrash = false) }
+                _effects.send(InboxEffect.ShowSnackbar(err.message ?: "Unable to empty Trash."))
+            }
         }
     }
 
@@ -319,6 +434,39 @@ class InboxViewModel @Inject constructor(
         }
     }
 
+    private fun createLabel(name: String, colorArgb: Long) {
+        val accountId = _state.value.activeAccount?.id ?: return
+        viewModelScope.launch {
+            runCatching {
+                mailRepository.createLabel(accountId, name, colorArgb)
+            }.onSuccess { label ->
+                _effects.send(InboxEffect.ShowSnackbar("Created label \"${label.displayName}\""))
+            }.onFailure { err ->
+                _effects.send(InboxEffect.ShowSnackbar(err.message ?: "Unable to create label."))
+            }
+        }
+    }
+
+    private fun updateLabel(labelId: String, name: String, colorArgb: Long) {
+        viewModelScope.launch {
+            runCatching {
+                mailRepository.updateLabel(labelId, name, colorArgb)
+            }.onFailure { err ->
+                _effects.send(InboxEffect.ShowSnackbar(err.message ?: "Unable to update label."))
+            }
+        }
+    }
+
+    private fun deleteLabel(labelId: String) {
+        viewModelScope.launch {
+            if (selectedLabelId.value == labelId) {
+                selectedLabelId.value = null
+            }
+            mailRepository.deleteLabel(labelId)
+            _effects.send(InboxEffect.ShowSnackbar("Label deleted"))
+        }
+    }
+
     private fun updateSearch(query: String) {
         _state.update { it.copy(searchQuery = query) }
         searchJob?.cancel()
@@ -329,7 +477,9 @@ class InboxViewModel @Inject constructor(
         }
         searchJob = viewModelScope.launch {
             delay(SEARCH_DEBOUNCE_MS)
+            val hidden = trashUndoCoordinator.hiddenMessageIds.value
             val results = mailRepository.searchOffline(accountId, query)
+                .filterNot { it.id in hidden }
             _state.update { it.copy(searchResults = results) }
         }
     }

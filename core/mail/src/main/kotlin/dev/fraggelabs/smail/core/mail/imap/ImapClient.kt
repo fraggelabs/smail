@@ -28,6 +28,7 @@ data class FlagUpdate(
     val uid: Long,
     val isRead: Boolean,
     val isFlagged: Boolean,
+    val keywords: List<String> = emptyList(),
 )
 
 data class FolderSyncSnapshot(
@@ -41,6 +42,7 @@ data class FolderSyncSnapshot(
     val unreadCount: Int,
     val totalCount: Int,
     val unchanged: Boolean = false,
+    val supportsCustomKeywords: Boolean = true,
 )
 
 enum class AppendResult {
@@ -159,6 +161,20 @@ class ImapClient(
         flagged?.let { folder.setFlags(messages, Flags(Flags.Flag.FLAGGED), it) }
     }
 
+    suspend fun updateKeyword(
+        config: ImapServerConfig,
+        folderName: String,
+        uids: List<Long>,
+        keyword: String,
+        add: Boolean,
+    ) = withFolder(config, folderName, Folder.READ_WRITE) { _, folder ->
+        if (uids.isEmpty()) return@withFolder
+        require(ImapKeywordSanitizer.isValidKeyword(keyword)) { "Invalid IMAP keyword: $keyword" }
+        val messages = folder.getMessagesByUID(uids.toLongArray()).filterNotNull().toTypedArray()
+        if (messages.isEmpty()) return@withFolder
+        folder.setFlags(messages, Flags(keyword), add)
+    }
+
     suspend fun moveMessages(
         config: ImapServerConfig,
         sourceFolderName: String,
@@ -191,6 +207,20 @@ class ImapClient(
         if (messages.isEmpty()) return@withFolder
         folder.setFlags(messages, Flags(Flags.Flag.DELETED), true)
         folder.expunge()
+    }
+
+    suspend fun emptyFolder(
+        config: ImapServerConfig,
+        folderName: String,
+    ): Int = withFolder(config, folderName, Folder.READ_WRITE) { _, folder ->
+        val count = folder.messageCount.coerceAtLeast(0)
+        if (count == 0) return@withFolder 0
+        val messages = folder.getMessages(1, count)
+        if (messages.isNotEmpty()) {
+            folder.setFlags(messages, Flags(Flags.Flag.DELETED), true)
+            folder.expunge()
+        }
+        count
     }
 
     /**
@@ -304,6 +334,9 @@ class ImapClient(
             val totalCount = folder.messageCount.coerceAtLeast(0)
 
             val supportsCondstore = runCatching { store.hasCapability("CONDSTORE") }.getOrDefault(false)
+            val supportsCustomKeywords = runCatching {
+                folder.permanentFlags.contains(Flags.Flag.USER)
+            }.getOrDefault(true)
             val serverHighestModSeq = if (supportsCondstore) {
                 runCatching { folder.highestModSeq }.getOrDefault(-1L)
             } else {
@@ -321,6 +354,7 @@ class ImapClient(
                     activeServerUids = emptySet(),
                     unreadCount = 0,
                     totalCount = 0,
+                    supportsCustomKeywords = supportsCustomKeywords,
                 )
             }
 
@@ -380,6 +414,7 @@ class ImapClient(
                 activeServerUids = partition.activeUids,
                 unreadCount = 0,
                 totalCount = totalCount,
+                supportsCustomKeywords = supportsCustomKeywords,
             )
         }
 
@@ -502,6 +537,7 @@ class ImapClient(
                     uid = uid,
                     isRead = flags.contains(Flags.Flag.SEEN),
                     isFlagged = flags.contains(Flags.Flag.FLAGGED),
+                    keywords = ImapKeywordSanitizer.filterUserKeywords(flags.userFlags),
                 )
             }
         }
@@ -571,10 +607,12 @@ class ImapClient(
         changed.forEach { msg ->
             val uid = folder.getUID(msg)
             if (uid > 0L) {
+                val flags = msg.flags
                 merged[uid] = FlagUpdate(
                     uid = uid,
-                    isRead = msg.flags.contains(Flags.Flag.SEEN),
-                    isFlagged = msg.flags.contains(Flags.Flag.FLAGGED),
+                    isRead = flags.contains(Flags.Flag.SEEN),
+                    isFlagged = flags.contains(Flags.Flag.FLAGGED),
+                    keywords = ImapKeywordSanitizer.filterUserKeywords(flags.userFlags),
                 )
             }
         }

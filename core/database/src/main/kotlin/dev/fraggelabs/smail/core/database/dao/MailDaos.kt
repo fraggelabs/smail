@@ -10,9 +10,11 @@ import dev.fraggelabs.smail.core.database.entity.AccountEntity
 import dev.fraggelabs.smail.core.database.entity.AliasEntity
 import dev.fraggelabs.smail.core.database.entity.AttachmentEntity
 import dev.fraggelabs.smail.core.database.entity.FolderEntity
+import dev.fraggelabs.smail.core.database.entity.LabelEntity
 import dev.fraggelabs.smail.core.database.entity.MessageBodyEntity
 import dev.fraggelabs.smail.core.database.entity.MessageEntity
 import dev.fraggelabs.smail.core.database.entity.MessageFtsEntity
+import dev.fraggelabs.smail.core.database.entity.MessageLabelEntity
 import dev.fraggelabs.smail.core.database.entity.PendingActionEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -308,6 +310,79 @@ interface MessageDao {
 
     companion object {
         private const val SQLITE_BIND_CHUNK_SIZE = 500
+    }
+}
+
+@Dao
+interface LabelDao {
+    @Query("SELECT * FROM labels WHERE account_id = :accountId ORDER BY display_name COLLATE NOCASE ASC")
+    fun observeLabels(accountId: String): Flow<List<LabelEntity>>
+
+    @Query("SELECT * FROM labels WHERE account_id = :accountId ORDER BY display_name COLLATE NOCASE ASC")
+    suspend fun getLabels(accountId: String): List<LabelEntity>
+
+    @Query("SELECT * FROM labels WHERE id = :labelId LIMIT 1")
+    suspend fun getLabelById(labelId: String): LabelEntity?
+
+    @Upsert
+    suspend fun upsertLabel(label: LabelEntity)
+
+    @Upsert
+    suspend fun upsertLabels(labels: List<LabelEntity>)
+
+    @Query("UPDATE labels SET display_name = :displayName, color_argb = :colorArgb WHERE id = :labelId")
+    suspend fun updateLabelAppearance(labelId: String, displayName: String, colorArgb: Long)
+
+    @Query("DELETE FROM labels WHERE id = :labelId")
+    suspend fun deleteLabel(labelId: String)
+
+    @Query(
+        """
+        SELECT ml.* FROM message_labels ml
+        INNER JOIN labels l ON ml.label_id = l.id
+        WHERE l.account_id = :accountId
+        """,
+    )
+    fun observeMessageLabelsForAccount(accountId: String): Flow<List<MessageLabelEntity>>
+
+    @Query(
+        """
+        SELECT l.* FROM labels l
+        INNER JOIN message_labels ml ON l.id = ml.label_id
+        WHERE ml.message_id = :messageId
+        ORDER BY l.display_name COLLATE NOCASE ASC
+        """,
+    )
+    fun observeLabelsForMessage(messageId: String): Flow<List<LabelEntity>>
+
+    @Query(
+        """
+        SELECT m.* FROM messages m
+        INNER JOIN message_labels ml ON m.id = ml.message_id
+        WHERE m.account_id = :accountId AND ml.label_id = :labelId
+        ORDER BY m.received_at_epoch_ms DESC, m.uid DESC
+        """,
+    )
+    fun observeMessagesWithLabel(accountId: String, labelId: String): Flow<List<MessageEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addMessageLabel(ref: MessageLabelEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addMessageLabels(refs: List<MessageLabelEntity>)
+
+    @Query("DELETE FROM message_labels WHERE message_id = :messageId AND label_id = :labelId")
+    suspend fun removeMessageLabel(messageId: String, labelId: String)
+
+    @Query("DELETE FROM message_labels WHERE message_id = :messageId")
+    suspend fun clearLabelsForMessage(messageId: String)
+
+    @Transaction
+    suspend fun replaceMessageLabels(messageId: String, labelIds: List<String>) {
+        clearLabelsForMessage(messageId)
+        if (labelIds.isNotEmpty()) {
+            addMessageLabels(labelIds.distinct().map { MessageLabelEntity(messageId, it) })
+        }
     }
 }
 

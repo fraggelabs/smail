@@ -205,6 +205,54 @@ data class AttachmentEntity(
 )
 
 @Entity(
+    tableName = "labels",
+    foreignKeys = [
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["account_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["account_id"]),
+        Index(value = ["account_id", "imap_keyword"], unique = true),
+    ],
+)
+data class LabelEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "account_id") val accountId: String,
+    @ColumnInfo(name = "imap_keyword") val imapKeyword: String,
+    @ColumnInfo(name = "display_name") val displayName: String,
+    @ColumnInfo(name = "color_argb") val colorArgb: Long,
+    @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "message_labels",
+    primaryKeys = ["message_id", "label_id"],
+    foreignKeys = [
+        ForeignKey(
+            entity = MessageEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["message_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+        ForeignKey(
+            entity = LabelEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["label_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["label_id"])],
+)
+data class MessageLabelEntity(
+    @ColumnInfo(name = "message_id") val messageId: String,
+    @ColumnInfo(name = "label_id") val labelId: String,
+)
+
+@Entity(
     tableName = "pending_actions",
     foreignKeys = [
         ForeignKey(
@@ -240,6 +288,8 @@ data class PendingActionEntity(
         const val ACTION_MARK_UNREAD = "MARK_UNREAD"
         const val ACTION_STAR = "STAR"
         const val ACTION_UNSTAR = "UNSTAR"
+        const val ACTION_ADD_LABEL = "ADD_LABEL"
+        const val ACTION_REMOVE_LABEL = "REMOVE_LABEL"
         const val ACTION_MOVE_FOLDER = "MOVE_FOLDER"
         const val ACTION_DELETE = "DELETE"
         const val ACTION_SAVE_DRAFT = "SAVE_DRAFT"

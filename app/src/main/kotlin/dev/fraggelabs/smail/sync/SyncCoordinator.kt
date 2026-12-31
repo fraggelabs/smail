@@ -2,17 +2,21 @@ package dev.fraggelabs.smail.sync
 
 import dev.fraggelabs.smail.core.database.dao.AccountDao
 import dev.fraggelabs.smail.core.database.dao.FolderDao
+import dev.fraggelabs.smail.core.database.dao.LabelDao
 import dev.fraggelabs.smail.core.database.dao.MessageDao
 import dev.fraggelabs.smail.core.database.dao.PendingActionDao
 import dev.fraggelabs.smail.core.database.entity.AccountEntity
 import dev.fraggelabs.smail.core.database.entity.FolderEntity
+import dev.fraggelabs.smail.core.database.entity.LabelEntity
 import dev.fraggelabs.smail.core.database.entity.MessageEntity
 import dev.fraggelabs.smail.core.database.entity.MessageFtsEntity
 import dev.fraggelabs.smail.core.database.entity.PendingActionEntity
 import dev.fraggelabs.smail.core.mail.ImapServerConfig
 import dev.fraggelabs.smail.core.mail.RemoteEnvelope
 import dev.fraggelabs.smail.core.mail.SmtpServerConfig
+import dev.fraggelabs.smail.core.mail.imap.FolderSyncSnapshot
 import dev.fraggelabs.smail.core.mail.imap.ImapClient
+import dev.fraggelabs.smail.core.mail.imap.ImapKeywordSanitizer
 import dev.fraggelabs.smail.core.mail.smtp.SmtpClient
 import dev.fraggelabs.smail.core.security.SmailLogger
 import dev.fraggelabs.smail.core.security.crypto.CredentialVault
@@ -45,6 +49,7 @@ class SyncCoordinator @Inject constructor(
     private val accountDao: AccountDao,
     private val folderDao: FolderDao,
     private val messageDao: MessageDao,
+    private val labelDao: LabelDao,
     private val pendingActionDao: PendingActionDao,
     private val credentialVault: CredentialVault,
     private val imapClient: ImapClient,
@@ -219,6 +224,10 @@ class SyncCoordinator @Inject constructor(
                 replayFlagChange(action, imapConfig, flagged = true)
             PendingActionEntity.ACTION_UNSTAR ->
                 replayFlagChange(action, imapConfig, flagged = false)
+            PendingActionEntity.ACTION_ADD_LABEL ->
+                replayLabelChange(action, imapConfig, add = true)
+            PendingActionEntity.ACTION_REMOVE_LABEL ->
+                replayLabelChange(action, imapConfig, add = false)
             PendingActionEntity.ACTION_MOVE_FOLDER ->
                 replayMove(account, action, imapConfig)
             PendingActionEntity.ACTION_DELETE ->
@@ -239,6 +248,18 @@ class SyncCoordinator @Inject constructor(
         val msg = action.messageId?.let { messageDao.getMessageById(it) } ?: return
         val folder = folderDao.getFolderById(msg.folderId) ?: return
         imapClient.setFlags(imapConfig, folder.fullName, listOf(msg.uid), seen = seen, flagged = flagged)
+    }
+
+    private suspend fun replayLabelChange(
+        action: PendingActionEntity,
+        imapConfig: ImapServerConfig,
+        add: Boolean,
+    ) {
+        val keyword = action.payloadJson.trim()
+        if (!ImapKeywordSanitizer.isValidKeyword(keyword)) return
+        val msg = action.messageId?.let { messageDao.getMessageById(it) } ?: return
+        val folder = folderDao.getFolderById(msg.folderId) ?: return
+        imapClient.updateKeyword(imapConfig, folder.fullName, listOf(msg.uid), keyword, add)
     }
 
     private suspend fun replayMove(
@@ -436,6 +457,8 @@ class SyncCoordinator @Inject constructor(
             messageDao.updateFlagsByUid(folder.id, flag.uid, flag.isRead, flag.isFlagged)
         }
 
+        syncMessageKeywords(account.id, folder.id, snapshot)
+
         pruneExpungedMessages(folder.id, snapshot.activeServerUids, snapshot.totalCount)
 
         val unreadCount = messageDao.countUnreadInFolder(folder.id)
@@ -462,6 +485,48 @@ class SyncCoordinator @Inject constructor(
                     subject = msg.subject,
                 )
             }
+    }
+
+    private suspend fun syncMessageKeywords(
+        accountId: String,
+        folderId: String,
+        snapshot: FolderSyncSnapshot,
+    ) {
+        val uidKeywords = linkedMapOf<Long, List<String>>()
+        snapshot.newEnvelopes.forEach { env -> uidKeywords[env.uid] = env.keywords }
+        snapshot.flagUpdates.forEach { upd -> uidKeywords[upd.uid] = upd.keywords }
+        if (uidKeywords.isEmpty()) return
+
+        val existingByLower = labelDao.getLabels(accountId)
+            .associateBy { it.imapKeyword.lowercase() }
+            .toMutableMap()
+
+        val allServerKeywords = uidKeywords.values.flatten().distinctBy { it.lowercase() }
+        val now = System.currentTimeMillis()
+        val newlyDiscovered = allServerKeywords.mapNotNull { keyword ->
+            val key = keyword.lowercase()
+            if (key in existingByLower) {
+                null
+            } else {
+                LabelEntity(
+                    id = "$accountId:$key",
+                    accountId = accountId,
+                    imapKeyword = keyword,
+                    displayName = ImapKeywordSanitizer.defaultDisplayName(keyword),
+                    colorArgb = ImapKeywordSanitizer.defaultColorArgb(keyword),
+                    createdAtEpochMs = now,
+                ).also { existingByLower[key] = it }
+            }
+        }
+        if (newlyDiscovered.isNotEmpty()) {
+            labelDao.upsertLabels(newlyDiscovered)
+        }
+
+        uidKeywords.forEach { (uid, keywords) ->
+            val messageId = "$folderId:$uid"
+            val labelIds = keywords.mapNotNull { kw -> existingByLower[kw.lowercase()]?.id }
+            labelDao.replaceMessageLabels(messageId, labelIds)
+        }
     }
 
     private suspend fun pruneExpungedMessages(

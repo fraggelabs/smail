@@ -4,6 +4,7 @@ import dev.fraggelabs.smail.core.database.entity.AccountEntity
 import dev.fraggelabs.smail.core.database.entity.AliasEntity
 import dev.fraggelabs.smail.core.database.entity.AttachmentEntity
 import dev.fraggelabs.smail.core.database.entity.FolderEntity
+import dev.fraggelabs.smail.core.database.entity.LabelEntity
 import dev.fraggelabs.smail.core.database.entity.MessageBodyEntity
 import dev.fraggelabs.smail.core.database.entity.MessageEntity
 import dev.fraggelabs.smail.core.mail.FolderRole
@@ -25,6 +26,7 @@ import dev.fraggelabs.smail.domain.model.DiscoveredServerPreview
 import dev.fraggelabs.smail.domain.model.EmailParticipant
 import dev.fraggelabs.smail.domain.model.MailFolder
 import dev.fraggelabs.smail.domain.model.MailFolderRole
+import dev.fraggelabs.smail.domain.model.MailLabel
 import dev.fraggelabs.smail.domain.model.MailTlsMode
 import dev.fraggelabs.smail.domain.model.MessageBodyContent
 import dev.fraggelabs.smail.domain.model.MessageDetail
@@ -156,7 +158,16 @@ internal object DomainMappers {
         )
     }
 
-    fun MessageEntity.toSummary(): MessageSummary = MessageSummary(
+    fun LabelEntity.toDomain(messageCount: Int = 0): MailLabel = MailLabel(
+        id = id,
+        accountId = accountId,
+        imapKeyword = imapKeyword,
+        displayName = displayName,
+        colorArgb = colorArgb,
+        messageCount = messageCount,
+    )
+
+    fun MessageEntity.toSummary(labels: List<MailLabel> = emptyList()): MessageSummary = MessageSummary(
         id = id,
         accountId = accountId,
         folderId = folderId,
@@ -170,6 +181,7 @@ internal object DomainMappers {
         isFlagged = isFlagged,
         isDraft = isDraft,
         hasAttachments = hasAttachments,
+        labels = labels,
     )
 
     fun MessageBodyEntity.toDomain(): MessageBodyContent = MessageBodyContent(
@@ -199,6 +211,7 @@ internal object DomainMappers {
         message: MessageEntity,
         body: MessageBodyEntity?,
         attachments: List<AttachmentEntity>,
+        labels: List<MailLabel> = emptyList(),
     ): MessageDetail = MessageDetail(
         id = message.id,
         accountId = message.accountId,
@@ -221,6 +234,7 @@ internal object DomainMappers {
         isBodyFetched = message.isBodyFetched,
         body = body?.toDomain(),
         attachments = attachments.map { it.toDomain() },
+        labels = labels,
     )
 
     fun encodeMailAddresses(list: List<MailAddress>): String =

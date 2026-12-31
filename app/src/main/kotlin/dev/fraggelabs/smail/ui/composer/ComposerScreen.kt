@@ -69,6 +69,7 @@ import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -78,6 +79,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.fraggelabs.smail.domain.model.OutgoingAttachmentInput
 import dev.fraggelabs.smail.domain.model.SenderAlias
+import dev.fraggelabs.smail.ui.components.SmailHaptics
 import dev.fraggelabs.smail.ui.theme.LocalThemeBackdropBrush
 import dev.fraggelabs.smail.ui.theme.smailScaffoldContainerColor
 import kotlinx.coroutines.Dispatchers
@@ -96,6 +98,7 @@ fun ComposerScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
     var sendMenuExpanded by remember { mutableStateOf(false) }
 
@@ -136,7 +139,10 @@ fun ComposerScreen(
                 onToggleSendMenu = { sendMenuExpanded = it },
                 onCloseSaveDraft = { viewModel.onIntent(ComposerIntent.SaveDraftAndClose) },
                 onAttachClick = { attachmentPicker.launch(arrayOf("*/*")) },
-                onSendClick = { viewModel.onIntent(ComposerIntent.Send) },
+                onSendClick = {
+                    SmailHaptics.confirm(view)
+                    viewModel.onIntent(ComposerIntent.Send)
+                },
                 onDiscardClick = { viewModel.onIntent(ComposerIntent.DiscardAndClose) },
             )
         },

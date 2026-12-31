@@ -66,6 +66,7 @@ data class RemoteEnvelope(
     val isFlagged: Boolean,
     val isDraft: Boolean,
     val hasAttachments: Boolean,
+    val keywords: List<String> = emptyList(),
 )
 
 data class ParsedAttachmentMeta(

@@ -106,6 +106,15 @@ data class MailFolder(
     val lastSyncedAtEpochMs: Long? = null,
 )
 
+data class MailLabel(
+    val id: String,
+    val accountId: String,
+    val imapKeyword: String,
+    val displayName: String,
+    val colorArgb: Long,
+    val messageCount: Int = 0,
+)
+
 data class EmailParticipant(
     val address: String,
     val displayName: String? = null,
@@ -128,6 +137,7 @@ data class MessageSummary(
     val isFlagged: Boolean,
     val isDraft: Boolean,
     val hasAttachments: Boolean,
+    val labels: List<MailLabel> = emptyList(),
 )
 
 data class MessageBodyContent(
@@ -175,6 +185,7 @@ data class MessageDetail(
     val isBodyFetched: Boolean,
     val body: MessageBodyContent?,
     val attachments: List<AttachmentItem>,
+    val labels: List<MailLabel> = emptyList(),
 )
 
 data class ServerEndpointPreview(

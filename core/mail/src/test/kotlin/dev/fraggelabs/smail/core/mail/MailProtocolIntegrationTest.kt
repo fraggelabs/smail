@@ -148,16 +148,46 @@ class MailProtocolIntegrationTest {
         assertTrue(streamed)
         assertEquals("attachment payload", downloaded.toString(Charsets.UTF_8))
 
-        // Verify starring (\Flagged), creating a custom folder, and moving mail into it over IMAPS.
-        imapClient.setFlags(bobImap, "INBOX", listOf(envelope.uid), flagged = true)
+        verifyFlagsKeywordsMoveAndEmpty(bobImap, envelope.uid)
+    }
+
+    private suspend fun verifyFlagsKeywordsMoveAndEmpty(
+        bobImap: ImapServerConfig,
+        uid: Long,
+    ) {
+        // Verify starring (\Flagged), custom IMAP keywords, creating a custom folder, and moving mail over IMAPS.
+        imapClient.setFlags(bobImap, "INBOX", listOf(uid), flagged = true)
+        imapClient.updateKeyword(bobImap, "INBOX", listOf(uid), keyword = "receipts", add = true)
+        val taggedSnapshot = imapClient.fetchFolderSnapshot(bobImap, "INBOX")
+        assertTrue(taggedSnapshot.newEnvelopes.first().keywords.contains("receipts"))
+
         val createdFolder = imapClient.createFolder(bobImap, "Receipts")
         assertEquals("Receipts", createdFolder.displayName)
         assertEquals(FolderRole.CUSTOM, createdFolder.role)
 
-        imapClient.moveMessages(bobImap, "INBOX", createdFolder.fullName, listOf(envelope.uid))
+        imapClient.moveMessages(bobImap, "INBOX", createdFolder.fullName, listOf(uid))
         val movedSnapshot = imapClient.fetchFolderSnapshot(bobImap, createdFolder.fullName)
         assertEquals(1, movedSnapshot.newEnvelopes.size)
-        assertTrue(movedSnapshot.newEnvelopes.first().isFlagged)
+        val movedEnvelope = movedSnapshot.newEnvelopes.first()
+        assertTrue(movedEnvelope.isFlagged)
+        assertTrue(movedEnvelope.keywords.contains("receipts"))
+
+        // Remove the keyword and verify removal sticks.
+        imapClient.updateKeyword(
+            bobImap,
+            createdFolder.fullName,
+            listOf(movedEnvelope.uid),
+            keyword = "receipts",
+            add = false,
+        )
+        val untaggedSnapshot = imapClient.fetchFolderSnapshot(bobImap, createdFolder.fullName)
+        assertTrue(!untaggedSnapshot.newEnvelopes.first().keywords.contains("receipts"))
+
+        // Verify emptyFolder expunges all messages cleanly.
+        val expungedCount = imapClient.emptyFolder(bobImap, createdFolder.fullName)
+        assertEquals(1, expungedCount)
+        val afterEmpty = imapClient.fetchFolderSnapshot(bobImap, createdFolder.fullName)
+        assertEquals(0, afterEmpty.totalCount)
     }
 
     @Test

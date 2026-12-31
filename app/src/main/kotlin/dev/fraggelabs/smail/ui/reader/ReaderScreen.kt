@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.Forward
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.outlined.ReplyAll
 import androidx.compose.material.icons.filled.Star
@@ -78,6 +79,7 @@ import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,10 +95,14 @@ import dev.fraggelabs.smail.core.security.phishing.SanitizedLink
 import dev.fraggelabs.smail.domain.model.AttachmentItem
 import dev.fraggelabs.smail.domain.model.MessageDetail
 import dev.fraggelabs.smail.domain.model.MessageSummary
+import dev.fraggelabs.smail.ui.components.CreateOrEditLabelDialog
 import dev.fraggelabs.smail.ui.components.HardenedMailWebView
+import dev.fraggelabs.smail.ui.components.LabelPickerSheet
+import dev.fraggelabs.smail.ui.components.LabelPillRow
 import dev.fraggelabs.smail.ui.components.MoveToFolderSheet
 import dev.fraggelabs.smail.ui.components.RelativeTimeFormatter
 import dev.fraggelabs.smail.ui.components.SenderMonogramAvatar
+import dev.fraggelabs.smail.ui.components.SmailHaptics
 import dev.fraggelabs.smail.ui.theme.LocalIsDarkTheme
 import dev.fraggelabs.smail.ui.theme.LocalThemeBackdropBrush
 import dev.fraggelabs.smail.ui.theme.smailScaffoldContainerColor
@@ -112,6 +118,7 @@ fun ReaderScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val view = LocalView.current
     val snackbarHostState = remember { SnackbarHostState() }
     val isDarkTheme = LocalIsDarkTheme.current
 
@@ -145,7 +152,15 @@ fun ReaderScreen(
                 showStarAction = state.detail != null,
                 showDarkCanvasToggle = isDarkTheme && state.detail?.body?.hasComplexInlineStyling == true,
                 onBack = onBack,
-                onToggleStar = { viewModel.onIntent(ReaderIntent.ToggleStar) },
+                onOpenLabels = { viewModel.onIntent(ReaderIntent.OpenLabelPicker) },
+                onToggleStar = {
+                    if (state.detail?.isFlagged == true) {
+                        SmailHaptics.subtleTick(view)
+                    } else {
+                        SmailHaptics.confirm(view)
+                    }
+                    viewModel.onIntent(ReaderIntent.ToggleStar)
+                },
                 onToggleDarkCanvas = { viewModel.onIntent(ReaderIntent.ToggleForceDarkCanvas) },
             )
         },
@@ -165,7 +180,10 @@ fun ReaderScreen(
                 ReaderFloatingToolbar(
                     onReply = { mode -> onReply(detail.accountId, detail.id, mode) },
                     onMoveToFolder = { viewModel.onIntent(ReaderIntent.OpenMoveFolderSheet) },
-                    onDelete = { viewModel.onIntent(ReaderIntent.DeleteMessage) },
+                    onDelete = {
+                        SmailHaptics.confirm(view)
+                        viewModel.onIntent(ReaderIntent.DeleteMessage)
+                    },
                     onMarkUnread = { viewModel.onIntent(ReaderIntent.MarkUnreadAndExit) },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -177,20 +195,53 @@ fun ReaderScreen(
         }
     }
 
+    ReaderDialogsHost(
+        state = state,
+        onIntent = viewModel::onIntent,
+    )
+}
+
+@Composable
+private fun ReaderDialogsHost(
+    state: ReaderUiState,
+    onIntent: (ReaderIntent) -> Unit,
+) {
     if (state.showMoveFolderSheet) {
         MoveToFolderSheet(
             folders = state.folders,
             excludeFolderId = state.detail?.folderId,
-            onSelectFolder = { folder -> viewModel.onIntent(ReaderIntent.MoveToFolder(folder)) },
-            onDismiss = { viewModel.onIntent(ReaderIntent.DismissMoveFolderSheet) },
+            onSelectFolder = { folder -> onIntent(ReaderIntent.MoveToFolder(folder)) },
+            onDismiss = { onIntent(ReaderIntent.DismissMoveFolderSheet) },
+        )
+    }
+
+    if (state.showLabelPickerSheet) {
+        val assignedIds = state.detail?.labels?.map { it.id }?.toSet().orEmpty()
+        LabelPickerSheet(
+            labels = state.labels,
+            assignedLabelIds = assignedIds,
+            onToggleLabel = { label, assigned ->
+                onIntent(ReaderIntent.ToggleLabel(label.id, assigned))
+            },
+            onCreateLabelClick = { onIntent(ReaderIntent.OpenCreateLabelDialog) },
+            onDismiss = { onIntent(ReaderIntent.DismissLabelPicker) },
+        )
+    }
+
+    if (state.showCreateLabelDialog) {
+        CreateOrEditLabelDialog(
+            onSave = { name, colorArgb ->
+                onIntent(ReaderIntent.CreateAndAssignLabel(name, colorArgb))
+            },
+            onDismiss = { onIntent(ReaderIntent.DismissCreateLabelDialog) },
         )
     }
 
     state.pendingLinkConfirmation?.let { suspiciousLink ->
         PhishingLinkConfirmationSheet(
             link = suspiciousLink,
-            onDismiss = { viewModel.onIntent(ReaderIntent.DismissLinkWarning) },
-            onProceed = { viewModel.onIntent(ReaderIntent.ConfirmOpenSuspiciousLink) },
+            onDismiss = { onIntent(ReaderIntent.DismissLinkWarning) },
+            onProceed = { onIntent(ReaderIntent.ConfirmOpenSuspiciousLink) },
         )
     }
 
@@ -198,8 +249,8 @@ fun ReaderScreen(
         DangerousAttachmentDialog(
             filename = attachment.filename,
             mimeType = attachment.mimeType,
-            onDismiss = { viewModel.onIntent(ReaderIntent.DismissDangerousAttachment) },
-            onConfirm = { viewModel.onIntent(ReaderIntent.ConfirmOpenDangerousAttachment) },
+            onDismiss = { onIntent(ReaderIntent.DismissDangerousAttachment) },
+            onConfirm = { onIntent(ReaderIntent.ConfirmOpenDangerousAttachment) },
         )
     }
 }
@@ -211,6 +262,7 @@ private fun ReaderTopBar(
     showStarAction: Boolean,
     showDarkCanvasToggle: Boolean,
     onBack: () -> Unit,
+    onOpenLabels: () -> Unit,
     onToggleStar: () -> Unit,
     onToggleDarkCanvas: () -> Unit,
 ) {
@@ -227,6 +279,13 @@ private fun ReaderTopBar(
         },
         actions = {
             if (showStarAction) {
+                IconButton(onClick = onOpenLabels) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.Label,
+                        contentDescription = "Manage labels",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 IconButton(onClick = onToggleStar) {
                     Icon(
                         imageVector = if (isStarred) Icons.Filled.Star else Icons.Outlined.StarBorder,
@@ -267,6 +326,14 @@ private fun ReaderContentBody(
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onSurface,
         )
+        if (detail.labels.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            LabelPillRow(
+                labels = detail.labels,
+                maxVisible = 6,
+                onClick = { viewModel.onIntent(ReaderIntent.OpenLabelPicker) },
+            )
+        }
         Spacer(modifier = Modifier.height(14.dp))
 
         if (state.threadMessages.size > 1) {

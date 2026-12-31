@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Key
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -47,6 +49,42 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.fraggelabs.smail.domain.model.MessageSummary
+
+@Composable
+internal fun EmptyTrashConfirmDialog(
+    messageCount: Int,
+    isEmptying: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = { if (!isEmptying) onDismiss() },
+        title = { Text("Empty Trash?") },
+        text = {
+            Text(
+                "Permanently delete all $messageCount message${if (messageCount == 1) "" else "s"} in Trash? " +
+                    "This cannot be undone.",
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = !isEmptying,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) {
+                Text(if (isEmptying) "Emptying..." else "Empty Trash")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isEmptying) {
+                Text("Cancel")
+            }
+        },
+    )
+}
 
 @Composable
 internal fun CreateFolderDialog(
@@ -104,6 +142,7 @@ internal fun CreateFolderDialog(
 internal fun MessageQuickActionsSheet(
     message: MessageSummary,
     onMoveToFolder: () -> Unit,
+    onEditLabels: () -> Unit,
     onToggleStar: () -> Unit,
     onToggleRead: () -> Unit,
     onDelete: () -> Unit,
@@ -136,6 +175,11 @@ internal fun MessageQuickActionsSheet(
                 icon = Icons.AutoMirrored.Outlined.DriveFileMove,
                 label = "Move to folder...",
                 onClick = onMoveToFolder,
+            )
+            QuickActionRow(
+                icon = Icons.AutoMirrored.Outlined.Label,
+                label = "Labels...",
+                onClick = onEditLabels,
             )
             QuickActionRow(
                 icon = if (message.isFlagged) Icons.Filled.Star else Icons.Outlined.StarBorder,

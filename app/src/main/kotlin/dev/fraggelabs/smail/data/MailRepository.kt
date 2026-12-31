@@ -4,17 +4,21 @@ import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.fraggelabs.smail.core.database.dao.AccountDao
 import dev.fraggelabs.smail.core.database.dao.FolderDao
+import dev.fraggelabs.smail.core.database.dao.LabelDao
 import dev.fraggelabs.smail.core.database.dao.MessageDao
 import dev.fraggelabs.smail.core.database.dao.PendingActionDao
 import dev.fraggelabs.smail.core.database.entity.AttachmentEntity
 import dev.fraggelabs.smail.core.database.entity.FolderEntity
+import dev.fraggelabs.smail.core.database.entity.LabelEntity
 import dev.fraggelabs.smail.core.database.entity.MessageBodyEntity
 import dev.fraggelabs.smail.core.database.entity.MessageFtsEntity
+import dev.fraggelabs.smail.core.database.entity.MessageLabelEntity
 import dev.fraggelabs.smail.core.database.entity.PendingActionEntity
 import dev.fraggelabs.smail.core.mail.MailAddress
 import dev.fraggelabs.smail.core.mail.OutgoingAttachment
 import dev.fraggelabs.smail.core.mail.OutgoingMailDraft
 import dev.fraggelabs.smail.core.mail.imap.ImapClient
+import dev.fraggelabs.smail.core.mail.imap.ImapKeywordSanitizer
 import dev.fraggelabs.smail.core.mail.smtp.MimeMessageBuilder
 import dev.fraggelabs.smail.core.security.SecurityConstants
 import dev.fraggelabs.smail.core.security.crypto.CredentialVault
@@ -27,6 +31,7 @@ import dev.fraggelabs.smail.domain.model.ComposeDraftInput
 import dev.fraggelabs.smail.domain.model.FtsQuerySanitizer
 import dev.fraggelabs.smail.domain.model.MailFolder
 import dev.fraggelabs.smail.domain.model.MailFolderRole
+import dev.fraggelabs.smail.domain.model.MailLabel
 import dev.fraggelabs.smail.domain.model.MessageDetail
 import dev.fraggelabs.smail.domain.model.MessageSummary
 import dev.fraggelabs.smail.domain.model.SyncOutcome
@@ -50,6 +55,7 @@ class MailRepository @Inject constructor(
     private val accountDao: AccountDao,
     private val folderDao: FolderDao,
     private val messageDao: MessageDao,
+    private val labelDao: LabelDao,
     private val pendingActionDao: PendingActionDao,
     private val credentialVault: CredentialVault,
     private val imapClient: ImapClient,
@@ -78,11 +84,22 @@ class MailRepository @Inject constructor(
                 )
         }
 
-    fun observeMessages(folderId: String): Flow<List<MessageSummary>> =
-        messageDao.observeMessagesInFolder(folderId).map { list -> list.map { it.toSummary() } }
+    fun observeLabels(accountId: String): Flow<List<MailLabel>> = combine(
+        labelDao.observeLabels(accountId),
+        labelDao.observeMessageLabelsForAccount(accountId),
+    ) { labels, refs ->
+        val countsByLabelId = refs.groupingBy { it.labelId }.eachCount()
+        labels.map { it.toDomain(messageCount = countsByLabelId[it.id] ?: 0) }
+    }
+
+    fun observeMessages(accountId: String, folderId: String): Flow<List<MessageSummary>> =
+        enrichMessagesWithLabels(accountId, messageDao.observeMessagesInFolder(folderId))
 
     fun observeStarredMessages(accountId: String): Flow<List<MessageSummary>> =
-        messageDao.observeStarredMessages(accountId).map { list -> list.map { it.toSummary() } }
+        enrichMessagesWithLabels(accountId, messageDao.observeStarredMessages(accountId))
+
+    fun observeMessagesWithLabel(accountId: String, labelId: String): Flow<List<MessageSummary>> =
+        enrichMessagesWithLabels(accountId, labelDao.observeMessagesWithLabel(accountId, labelId))
 
     fun observeStarredCount(accountId: String): Flow<Int> =
         messageDao.observeStarredCount(accountId)
@@ -94,8 +111,87 @@ class MailRepository @Inject constructor(
         messageDao.observeMessage(messageId),
         messageDao.observeMessageBody(messageId),
         messageDao.observeAttachments(messageId),
-    ) { msg, body, attachments ->
-        msg?.let { DomainMappers.toMessageDetail(it, body, attachments) }
+        labelDao.observeLabelsForMessage(messageId),
+    ) { msg, body, attachments, labels ->
+        msg?.let {
+            DomainMappers.toMessageDetail(
+                message = it,
+                body = body,
+                attachments = attachments,
+                labels = labels.map { label -> label.toDomain() },
+            )
+        }
+    }
+
+    private fun enrichMessagesWithLabels(
+        accountId: String,
+        messagesFlow: Flow<List<dev.fraggelabs.smail.core.database.entity.MessageEntity>>,
+    ): Flow<List<MessageSummary>> = combine(
+        messagesFlow,
+        labelDao.observeLabels(accountId),
+        labelDao.observeMessageLabelsForAccount(accountId),
+    ) { messages, labels, refs ->
+        if (messages.isEmpty()) return@combine emptyList()
+        val labelById = labels.associate { it.id to it.toDomain() }
+        val labelsByMessage = refs.groupBy({ it.messageId }) { ref -> labelById[ref.labelId] }
+        messages.map { msg ->
+            val msgLabels = labelsByMessage[msg.id].orEmpty().filterNotNull()
+            msg.toSummary(labels = msgLabels)
+        }
+    }
+
+    suspend fun createLabel(accountId: String, displayName: String, colorArgb: Long): MailLabel {
+        val cleanName = displayName.trim().take(32)
+        require(cleanName.isNotEmpty()) { "Label name cannot be empty." }
+        val keyword = ImapKeywordSanitizer.toImapKeyword(cleanName)
+        val id = "$accountId:$keyword"
+        val entity = LabelEntity(
+            id = id,
+            accountId = accountId,
+            imapKeyword = keyword,
+            displayName = cleanName,
+            colorArgb = colorArgb,
+            createdAtEpochMs = System.currentTimeMillis(),
+        )
+        labelDao.upsertLabel(entity)
+        return entity.toDomain()
+    }
+
+    suspend fun updateLabel(labelId: String, displayName: String, colorArgb: Long) {
+        val cleanName = displayName.trim().take(32)
+        require(cleanName.isNotEmpty()) { "Label name cannot be empty." }
+        labelDao.updateLabelAppearance(labelId, cleanName, colorArgb)
+    }
+
+    suspend fun deleteLabel(labelId: String) {
+        labelDao.deleteLabel(labelId)
+    }
+
+    suspend fun setMessageLabel(messageId: String, labelId: String, assigned: Boolean) {
+        val message = messageDao.getMessageById(messageId) ?: return
+        val label = labelDao.getLabelById(labelId) ?: return
+        if (assigned) {
+            labelDao.addMessageLabel(MessageLabelEntity(messageId = messageId, labelId = labelId))
+        } else {
+            labelDao.removeMessageLabel(messageId = messageId, labelId = labelId)
+        }
+        val now = System.currentTimeMillis()
+        pendingActionDao.insert(
+            PendingActionEntity(
+                accountId = message.accountId,
+                actionType = if (assigned) {
+                    PendingActionEntity.ACTION_ADD_LABEL
+                } else {
+                    PendingActionEntity.ACTION_REMOVE_LABEL
+                },
+                folderId = message.folderId,
+                messageId = message.id,
+                payloadJson = label.imapKeyword,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now,
+            ),
+        )
+        syncScheduler.enqueueOutboxFlush()
     }
 
     suspend fun searchOffline(accountId: String, rawQuery: String): List<MessageSummary> {
@@ -350,6 +446,30 @@ class MailRepository @Inject constructor(
         val targetFolder = folderDao.getFolderById(targetFolderId) ?: return false
         moveMessageOptimistic(message.accountId, message.id, message.folderId, targetFolder.id)
         return true
+    }
+
+    suspend fun isMessageInTrash(messageId: String): Boolean {
+        val message = messageDao.getMessageById(messageId) ?: return false
+        val trashFolder = folderDao.getFolderByRole(message.accountId, MailFolderRole.TRASH.name) ?: return false
+        return message.folderId == trashFolder.id
+    }
+
+    suspend fun emptyTrash(accountId: String): Int {
+        val trashFolder = folderDao.getFolderByRole(accountId, MailFolderRole.TRASH.name) ?: return 0
+        val account = accountDao.getAccountById(accountId) ?: return 0
+        val creds = credentialVault.getCredentials(account.id) ?: error("Credentials unavailable.")
+        val expunged = imapClient.emptyFolder(account.toImapConfig(creds), trashFolder.fullName)
+        messageDao.clearFolderMessagesWithFts(trashFolder.id)
+        folderDao.updateSyncState(
+            folderId = trashFolder.id,
+            uidValidity = trashFolder.uidValidity,
+            highestModSeq = -1L,
+            highestSyncedUid = trashFolder.highestSyncedUid,
+            unreadCount = 0,
+            totalCount = 0,
+            syncedAtMs = System.currentTimeMillis(),
+        )
+        return expunged
     }
 
     suspend fun deleteMessage(messageId: String) {

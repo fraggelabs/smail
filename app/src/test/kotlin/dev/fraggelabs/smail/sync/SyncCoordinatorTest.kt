@@ -9,15 +9,18 @@ import com.icegreen.greenmail.util.GreenMail
 import com.icegreen.greenmail.util.ServerSetup
 import dev.fraggelabs.smail.core.database.dao.AccountDao
 import dev.fraggelabs.smail.core.database.dao.FolderDao
+import dev.fraggelabs.smail.core.database.dao.LabelDao
 import dev.fraggelabs.smail.core.database.dao.MessageDao
 import dev.fraggelabs.smail.core.database.dao.PendingActionDao
 import dev.fraggelabs.smail.core.database.entity.AccountEntity
 import dev.fraggelabs.smail.core.database.entity.AliasEntity
 import dev.fraggelabs.smail.core.database.entity.AttachmentEntity
 import dev.fraggelabs.smail.core.database.entity.FolderEntity
+import dev.fraggelabs.smail.core.database.entity.LabelEntity
 import dev.fraggelabs.smail.core.database.entity.MessageBodyEntity
 import dev.fraggelabs.smail.core.database.entity.MessageEntity
 import dev.fraggelabs.smail.core.database.entity.MessageFtsEntity
+import dev.fraggelabs.smail.core.database.entity.MessageLabelEntity
 import dev.fraggelabs.smail.core.database.entity.PendingActionEntity
 import dev.fraggelabs.smail.core.mail.MailAddress
 import dev.fraggelabs.smail.core.mail.MailSessionFactory
@@ -80,6 +83,7 @@ class SyncCoordinatorTest {
         val accountDao = InMemoryAccountDao()
         val folderDao = InMemoryFolderDao()
         val messageDao = InMemoryMessageDao()
+        val labelDao = InMemoryLabelDao()
         val pendingDao = InMemoryPendingActionDao()
         val aeadProvider = FakeAeadProvider()
         val vault = CredentialVault(
@@ -114,6 +118,7 @@ class SyncCoordinatorTest {
             accountDao = accountDao,
             folderDao = folderDao,
             messageDao = messageDao,
+            labelDao = labelDao,
             pendingActionDao = pendingDao,
             credentialVault = vault,
             imapClient = imapClient,
@@ -191,6 +196,7 @@ class SyncCoordinatorTest {
         val accountDao = InMemoryAccountDao()
         val folderDao = InMemoryFolderDao()
         val messageDao = InMemoryMessageDao()
+        val labelDao = InMemoryLabelDao()
         val pendingDao = InMemoryPendingActionDao()
         val aeadProvider = FakeAeadProvider()
         val vaultFile = File(tempFolder.root, "vault_fail.enc")
@@ -225,6 +231,7 @@ class SyncCoordinatorTest {
             accountDao = accountDao,
             folderDao = folderDao,
             messageDao = messageDao,
+            labelDao = labelDao,
             pendingActionDao = pendingDao,
             credentialVault = brokenVault,
             imapClient = ImapClient(sessionFactory = sessionFactory, ioDispatcher = Dispatchers.IO),
@@ -243,6 +250,7 @@ class SyncCoordinatorTest {
         val accountDao = InMemoryAccountDao()
         val folderDao = InMemoryFolderDao()
         val messageDao = InMemoryMessageDao()
+        val labelDao = InMemoryLabelDao()
         val pendingDao = InMemoryPendingActionDao()
         val vault = CredentialVault(
             storageFileProvider = { File(tempFolder.root, "vault_prune.enc") },
@@ -298,6 +306,7 @@ class SyncCoordinatorTest {
             accountDao = accountDao,
             folderDao = folderDao,
             messageDao = messageDao,
+            labelDao = labelDao,
             pendingActionDao = pendingDao,
             credentialVault = vault,
             imapClient = ImapClient(sessionFactory = sessionFactory, ioDispatcher = Dispatchers.IO),
@@ -312,6 +321,93 @@ class SyncCoordinatorTest {
         assertTrue("FTS4 rows must be pruned with folder messages", messageDao.allFtsEntries().isEmpty())
         assertTrue("Failed outbox .eml must be deleted on permanent failure", !failedEml.exists())
         assertTrue(pendingDao.getActionablePendingActions().isEmpty())
+    }
+
+    @Test
+    fun `replays label outbox actions and auto-discovers server IMAP keywords`() = runTest {
+        val accountDao = InMemoryAccountDao()
+        val folderDao = InMemoryFolderDao()
+        val messageDao = InMemoryMessageDao()
+        val labelDao = InMemoryLabelDao()
+        val pendingDao = InMemoryPendingActionDao()
+        val vault = CredentialVault(
+            storageFileProvider = { File(tempFolder.root, "vault_labels.enc") },
+            aeadProvider = FakeAeadProvider(),
+            ioDispatcher = Dispatchers.IO,
+        )
+        accountDao.upsertAccount(
+            AccountEntity(
+                id = "acct-labels",
+                emailAddress = "alice@example.org",
+                displayName = "Alice",
+                imapHost = "localhost",
+                imapPort = greenMail.imaps.port,
+                imapTlsMode = MailTlsMode.IMPLICIT_TLS.name,
+                imapUsername = "alice@example.org",
+                smtpHost = "localhost",
+                smtpPort = greenMail.smtps.port,
+                smtpTlsMode = MailTlsMode.IMPLICIT_TLS.name,
+                smtpUsername = "alice@example.org",
+                createdAtEpochMs = 1L,
+            ),
+        )
+        vault.saveCredentials("acct-labels", AccountCredentials("alice@example.org", "secret-pass"))
+
+        val imapClient = ImapClient(sessionFactory = sessionFactory, ioDispatcher = Dispatchers.IO)
+        val smtpClient = SmtpClient(sessionFactory = sessionFactory, ioDispatcher = Dispatchers.IO)
+        val coordinator = SyncCoordinator(
+            accountDao = accountDao,
+            folderDao = folderDao,
+            messageDao = messageDao,
+            labelDao = labelDao,
+            pendingActionDao = pendingDao,
+            credentialVault = vault,
+            imapClient = imapClient,
+            smtpClient = smtpClient,
+            syncNotifier = SyncNotifier {},
+            tempFileManager = SafeTempFileManager(tempFolder.root),
+        )
+
+        sendFromBob(smtpClient, "Invoice #42", "Attached receipt")
+        coordinator.syncAccounts(targetAccountId = "acct-labels", isScheduledSync = false)
+        val syncedMsg = messageDao.allMessages().single()
+
+        // Queue ACTION_ADD_LABEL for keyword "receipts" and flush to IMAPS server.
+        pendingDao.insert(
+            PendingActionEntity(
+                accountId = "acct-labels",
+                actionType = PendingActionEntity.ACTION_ADD_LABEL,
+                state = PendingActionEntity.STATE_QUEUED,
+                folderId = syncedMsg.folderId,
+                messageId = syncedMsg.id,
+                payloadJson = "receipts",
+                createdAtEpochMs = 10L,
+                updatedAtEpochMs = 10L,
+            ),
+        )
+        assertTrue(coordinator.flushAllPendingActions() is SyncOutcome.Success)
+        assertTrue(pendingDao.getActionablePendingActions().isEmpty())
+
+        // Simulate a fresh client syncing from server -> must auto-discover "receipts" label & link it!
+        val freshLabelDao = InMemoryLabelDao()
+        val freshCoordinator = SyncCoordinator(
+            accountDao = accountDao,
+            folderDao = InMemoryFolderDao(),
+            messageDao = InMemoryMessageDao(),
+            labelDao = freshLabelDao,
+            pendingActionDao = InMemoryPendingActionDao(),
+            credentialVault = vault,
+            imapClient = imapClient,
+            smtpClient = smtpClient,
+            syncNotifier = SyncNotifier {},
+            tempFileManager = SafeTempFileManager(tempFolder.root),
+        )
+        freshCoordinator.syncAccounts(targetAccountId = "acct-labels", isScheduledSync = false)
+        val discoveredLabels = freshLabelDao.getLabels("acct-labels")
+        assertEquals(1, discoveredLabels.size)
+        assertEquals("receipts", discoveredLabels.first().imapKeyword)
+        assertEquals("Receipts", discoveredLabels.first().displayName)
+        assertEquals(1, freshLabelDao.allRefs().size)
     }
 
     private suspend fun seedStaleInboxMessage(
@@ -637,6 +733,69 @@ class SyncCoordinatorTest {
             likePattern: String,
             limit: Int,
         ): List<MessageEntity> = emptyList()
+    }
+
+    private class InMemoryLabelDao : LabelDao {
+        private val labels = linkedMapOf<String, LabelEntity>()
+        private val refs = linkedSetOf<MessageLabelEntity>()
+
+        fun allRefs(): Set<MessageLabelEntity> = refs.toSet()
+
+        override fun observeLabels(accountId: String): Flow<List<LabelEntity>> =
+            flowOf(labels.values.filter { it.accountId == accountId })
+
+        override suspend fun getLabels(accountId: String): List<LabelEntity> =
+            labels.values.filter { it.accountId == accountId }
+
+        override suspend fun getLabelById(labelId: String): LabelEntity? = labels[labelId]
+
+        override suspend fun upsertLabel(label: LabelEntity) {
+            labels[label.id] = label
+        }
+
+        override suspend fun upsertLabels(labels: List<LabelEntity>) {
+            labels.forEach { this.labels[it.id] = it }
+        }
+
+        override suspend fun updateLabelAppearance(labelId: String, displayName: String, colorArgb: Long) {
+            labels[labelId]?.let {
+                labels[labelId] = it.copy(displayName = displayName, colorArgb = colorArgb)
+            }
+        }
+
+        override suspend fun deleteLabel(labelId: String) {
+            labels.remove(labelId)
+            refs.removeIf { it.labelId == labelId }
+        }
+
+        override fun observeMessageLabelsForAccount(accountId: String): Flow<List<MessageLabelEntity>> {
+            val accountLabelIds = labels.values.filter { it.accountId == accountId }.map { it.id }.toSet()
+            return flowOf(refs.filter { it.labelId in accountLabelIds })
+        }
+
+        override fun observeLabelsForMessage(messageId: String): Flow<List<LabelEntity>> {
+            val ids = refs.filter { it.messageId == messageId }.map { it.labelId }.toSet()
+            return flowOf(labels.values.filter { it.id in ids })
+        }
+
+        override fun observeMessagesWithLabel(accountId: String, labelId: String): Flow<List<MessageEntity>> =
+            flowOf(emptyList())
+
+        override suspend fun addMessageLabel(ref: MessageLabelEntity) {
+            refs.add(ref)
+        }
+
+        override suspend fun addMessageLabels(refs: List<MessageLabelEntity>) {
+            this.refs.addAll(refs)
+        }
+
+        override suspend fun removeMessageLabel(messageId: String, labelId: String) {
+            refs.removeIf { it.messageId == messageId && it.labelId == labelId }
+        }
+
+        override suspend fun clearLabelsForMessage(messageId: String) {
+            refs.removeIf { it.messageId == messageId }
+        }
     }
 
     private class InMemoryPendingActionDao : PendingActionDao {

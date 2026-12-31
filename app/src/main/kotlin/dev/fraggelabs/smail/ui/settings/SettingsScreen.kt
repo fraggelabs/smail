@@ -59,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +75,7 @@ import dev.fraggelabs.smail.domain.model.SenderAlias
 import dev.fraggelabs.smail.domain.model.SyncInterval
 import dev.fraggelabs.smail.domain.model.ThemeAccent
 import dev.fraggelabs.smail.domain.model.ThemeMode
+import dev.fraggelabs.smail.ui.components.SmailHaptics
 import dev.fraggelabs.smail.ui.components.TlsSecurityBadge
 import dev.fraggelabs.smail.ui.theme.SmailColorPalettes
 import dev.fraggelabs.smail.ui.theme.smailScaffoldContainerColor
@@ -186,6 +188,7 @@ private fun SyncSettingsCard(
         )
         Spacer(modifier = Modifier.height(10.dp))
 
+        val view = LocalView.current
         val intervals = SyncInterval.entries
         Row(
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
@@ -197,7 +200,10 @@ private fun SyncSettingsCard(
                 val weight = if (interval == SyncInterval.MANUAL) 1.35f else 1f
                 ToggleButton(
                     checked = state.settings.syncInterval == interval,
-                    onCheckedChange = { onIntent(SettingsIntent.SetSyncInterval(interval)) },
+                    onCheckedChange = {
+                        SmailHaptics.segmentTick(view)
+                        onIntent(SettingsIntent.SetSyncInterval(interval))
+                    },
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                     shapes = when (idx) {
                         0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
@@ -225,6 +231,7 @@ private fun AppearanceSettingsCard(
     onIntent: (SettingsIntent) -> Unit,
 ) {
     SettingsSectionCard(title = "Appearance") {
+        val view = LocalView.current
         val modes = ThemeMode.entries
         Row(
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
@@ -235,7 +242,10 @@ private fun AppearanceSettingsCard(
             modes.forEachIndexed { idx, mode ->
                 ToggleButton(
                     checked = state.settings.themeMode == mode,
-                    onCheckedChange = { onIntent(SettingsIntent.SetThemeMode(mode)) },
+                    onCheckedChange = {
+                        SmailHaptics.segmentTick(view)
+                        onIntent(SettingsIntent.SetThemeMode(mode))
+                    },
                     shapes = when (idx) {
                         0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
                         modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
@@ -263,7 +273,10 @@ private fun AppearanceSettingsCard(
         if (state.isLoaded && !state.settings.dynamicColor) {
             AccentColorPicker(
                 selected = state.settings.themeAccent,
-                onSelect = { onIntent(SettingsIntent.SetThemeAccent(it)) },
+                onSelect = {
+                    SmailHaptics.segmentTick(view)
+                    onIntent(SettingsIntent.SetThemeAccent(it))
+                },
             )
         }
     }
@@ -644,6 +657,7 @@ private fun SettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val view = LocalView.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -657,7 +671,13 @@ private fun SettingsSwitchRow(
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = { next ->
+                SmailHaptics.toggle(view, next)
+                onCheckedChange(next)
+            },
+        )
     }
 }
 

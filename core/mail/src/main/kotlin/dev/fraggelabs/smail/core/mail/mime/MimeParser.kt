@@ -5,6 +5,7 @@ import dev.fraggelabs.smail.core.mail.ParsedAttachmentMeta
 import dev.fraggelabs.smail.core.mail.ParsedInlinePart
 import dev.fraggelabs.smail.core.mail.ParsedMessageBody
 import dev.fraggelabs.smail.core.mail.RemoteEnvelope
+import dev.fraggelabs.smail.core.mail.imap.ImapKeywordSanitizer
 import dev.fraggelabs.smail.core.security.files.AttachmentFilenameSanitizer
 import dev.fraggelabs.smail.core.security.html.HtmlSanitizer
 import dev.fraggelabs.smail.core.security.html.RasterImageSniffer
@@ -85,6 +86,7 @@ object MimeParser {
             isFlagged = flags.contains(Flags.Flag.FLAGGED),
             isDraft = flags.contains(Flags.Flag.DRAFT),
             hasAttachments = hasAttachments,
+            keywords = ImapKeywordSanitizer.filterUserKeywords(flags.userFlags),
         )
     }
 

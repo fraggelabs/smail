@@ -8,8 +8,10 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.fraggelabs.smail.core.database.SmailDatabase
+import dev.fraggelabs.smail.core.database.SmailDatabaseMigrations
 import dev.fraggelabs.smail.core.database.dao.AccountDao
 import dev.fraggelabs.smail.core.database.dao.FolderDao
+import dev.fraggelabs.smail.core.database.dao.LabelDao
 import dev.fraggelabs.smail.core.database.dao.MessageDao
 import dev.fraggelabs.smail.core.database.dao.PendingActionDao
 import javax.inject.Singleton
@@ -26,7 +28,9 @@ object DatabaseModule {
         context,
         SmailDatabase::class.java,
         "smail.db",
-    ).build()
+    )
+        .addMigrations(SmailDatabaseMigrations.MIGRATION_1_2)
+        .build()
 
     @Provides
     fun provideAccountDao(database: SmailDatabase): AccountDao = database.accountDao()
@@ -36,6 +40,9 @@ object DatabaseModule {
 
     @Provides
     fun provideMessageDao(database: SmailDatabase): MessageDao = database.messageDao()
+
+    @Provides
+    fun provideLabelDao(database: SmailDatabase): LabelDao = database.labelDao()
 
     @Provides
     fun providePendingActionDao(database: SmailDatabase): PendingActionDao = database.pendingActionDao()

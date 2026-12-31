@@ -8,8 +8,10 @@ import dev.fraggelabs.smail.core.security.html.SafeRemoteImageFetcher
 import dev.fraggelabs.smail.core.security.phishing.SanitizedLink
 import dev.fraggelabs.smail.data.MailRepository
 import dev.fraggelabs.smail.data.SettingsRepository
+import dev.fraggelabs.smail.data.TrashUndoCoordinator
 import dev.fraggelabs.smail.domain.model.AttachmentItem
 import dev.fraggelabs.smail.domain.model.MailFolder
+import dev.fraggelabs.smail.domain.model.MailLabel
 import dev.fraggelabs.smail.domain.model.MessageDetail
 import dev.fraggelabs.smail.domain.model.MessageSummary
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -31,6 +33,7 @@ data class ReaderUiState(
     val activeMessageId: String = "",
     val detail: MessageDetail? = null,
     val folders: List<MailFolder> = emptyList(),
+    val labels: List<MailLabel> = emptyList(),
     val threadMessages: List<MessageSummary> = emptyList(),
     val isLoadingBody: Boolean = false,
     val allowRemoteImages: Boolean = false,
@@ -38,6 +41,8 @@ data class ReaderUiState(
     val forceDarkCanvas: Boolean = false,
     val showRecipientsExpanded: Boolean = false,
     val showMoveFolderSheet: Boolean = false,
+    val showLabelPickerSheet: Boolean = false,
+    val showCreateLabelDialog: Boolean = false,
     val pendingLinkConfirmation: SanitizedLink? = null,
     val pendingDangerousAttachment: Pair<AttachmentItem, File>? = null,
     val downloadingAttachmentId: String? = null,
@@ -53,6 +58,12 @@ sealed interface ReaderIntent {
     data object OpenMoveFolderSheet : ReaderIntent
     data object DismissMoveFolderSheet : ReaderIntent
     data class MoveToFolder(val targetFolder: MailFolder) : ReaderIntent
+    data object OpenLabelPicker : ReaderIntent
+    data object DismissLabelPicker : ReaderIntent
+    data object OpenCreateLabelDialog : ReaderIntent
+    data object DismissCreateLabelDialog : ReaderIntent
+    data class ToggleLabel(val labelId: String, val assigned: Boolean) : ReaderIntent
+    data class CreateAndAssignLabel(val name: String, val colorArgb: Long) : ReaderIntent
     data class LinkTapped(val link: SanitizedLink) : ReaderIntent
     data object DismissLinkWarning : ReaderIntent
     data object ConfirmOpenSuspiciousLink : ReaderIntent
@@ -75,6 +86,7 @@ sealed interface ReaderEffect {
 class ReaderViewModel @Inject constructor(
     private val mailRepository: MailRepository,
     private val settingsRepository: SettingsRepository,
+    private val trashUndoCoordinator: TrashUndoCoordinator,
     val remoteImageFetcher: SafeRemoteImageFetcher,
 ) : ViewModel() {
 
@@ -113,6 +125,12 @@ class ReaderViewModel @Inject constructor(
             }
             ReaderIntent.OpenMoveFolderSheet -> _state.update { it.copy(showMoveFolderSheet = true) }
             ReaderIntent.DismissMoveFolderSheet -> _state.update { it.copy(showMoveFolderSheet = false) }
+            ReaderIntent.OpenLabelPicker -> _state.update { it.copy(showLabelPickerSheet = true) }
+            ReaderIntent.DismissLabelPicker -> _state.update { it.copy(showLabelPickerSheet = false) }
+            ReaderIntent.OpenCreateLabelDialog -> _state.update {
+                it.copy(showLabelPickerSheet = false, showCreateLabelDialog = true)
+            }
+            ReaderIntent.DismissCreateLabelDialog -> _state.update { it.copy(showCreateLabelDialog = false) }
             ReaderIntent.DismissLinkWarning -> _state.update { it.copy(pendingLinkConfirmation = null) }
             ReaderIntent.DismissDangerousAttachment -> _state.update {
                 it.copy(pendingDangerousAttachment = null)
@@ -127,6 +145,8 @@ class ReaderViewModel @Inject constructor(
             is ReaderIntent.LoadMessage -> selectMessage(intent.messageId)
             ReaderIntent.ToggleStar -> toggleStar()
             is ReaderIntent.MoveToFolder -> moveActiveMessage(intent.targetFolder)
+            is ReaderIntent.ToggleLabel -> toggleLabel(intent.labelId, intent.assigned)
+            is ReaderIntent.CreateAndAssignLabel -> createAndAssignLabel(intent.name, intent.colorArgb)
             is ReaderIntent.LinkTapped -> handleLinkTap(intent.link)
             ReaderIntent.ConfirmOpenSuspiciousLink -> confirmSuspiciousLink()
             is ReaderIntent.AttachmentTapped -> downloadAndInspectAttachment(intent.attachment)
@@ -171,6 +191,17 @@ class ReaderViewModel @Inject constructor(
                         if (accountId == null) flowOf(emptyList()) else mailRepository.observeFolders(accountId)
                     }.collect { folders ->
                         _state.update { it.copy(folders = folders) }
+                    }
+            }
+
+            launch {
+                detailFlow
+                    .map { detail -> detail?.accountId }
+                    .distinctUntilChanged()
+                    .flatMapLatest { accountId ->
+                        if (accountId == null) flowOf(emptyList()) else mailRepository.observeLabels(accountId)
+                    }.collect { labels ->
+                        _state.update { it.copy(labels = labels) }
                     }
             }
 
@@ -229,6 +260,26 @@ class ReaderViewModel @Inject constructor(
         val detail = _state.value.detail ?: return
         viewModelScope.launch {
             mailRepository.setStarredStatus(detail.id, !detail.isFlagged)
+        }
+    }
+
+    private fun toggleLabel(labelId: String, assigned: Boolean) {
+        val messageId = _state.value.activeMessageId.ifBlank { return }
+        viewModelScope.launch {
+            mailRepository.setMessageLabel(messageId, labelId, assigned)
+        }
+    }
+
+    private fun createAndAssignLabel(name: String, colorArgb: Long) {
+        val detail = _state.value.detail ?: return
+        _state.update { it.copy(showCreateLabelDialog = false) }
+        viewModelScope.launch {
+            runCatching {
+                val created = mailRepository.createLabel(detail.accountId, name, colorArgb)
+                mailRepository.setMessageLabel(detail.id, created.id, assigned = true)
+            }.onFailure { err ->
+                _effects.send(ReaderEffect.ShowSnackbar(err.message ?: "Unable to create label."))
+            }
         }
     }
 
@@ -299,8 +350,12 @@ class ReaderViewModel @Inject constructor(
     private fun deleteActiveMessage() {
         val messageId = _state.value.activeMessageId.ifBlank { return }
         viewModelScope.launch {
-            mailRepository.deleteMessage(messageId)
-            _effects.send(ReaderEffect.ShowSnackbar("Moved to Trash"))
+            if (mailRepository.isMessageInTrash(messageId)) {
+                mailRepository.deleteMessage(messageId)
+                _effects.send(ReaderEffect.ShowSnackbar("Deleted permanently"))
+            } else {
+                trashUndoCoordinator.stageMoveToTrash(messageId)
+            }
             _effects.send(ReaderEffect.NavigateBack)
         }
     }

@@ -169,17 +169,22 @@ class ReaderViewModel @Inject constructor(
 
         viewModelScope.launch {
             val settings = settingsRepository.getCurrentSettings()
+            val alreadyCached = mailRepository.isMessageBodyCached(messageId)
             _state.update {
                 it.copy(
                     allowRemoteImages = !settings.blockRemoteImagesByDefault,
-                    isLoadingBody = true,
+                    isLoadingBody = !alreadyCached,
                 )
             }
-            val loaded = runCatching { mailRepository.ensureMessageBodyLoaded(messageId) }
-                .getOrElse { err ->
-                    _state.update { it.copy(errorMessage = err.message ?: "Unable to load message body.") }
-                    false
-                }
+            val loaded = if (alreadyCached) {
+                true
+            } else {
+                runCatching { mailRepository.ensureMessageBodyLoaded(messageId) }
+                    .getOrElse { err ->
+                        _state.update { it.copy(errorMessage = err.message ?: "Unable to load message body.") }
+                        false
+                    }
+            }
             _state.update { it.copy(isLoadingBody = false) }
             if (loaded && _state.value.detail?.isRead == false) {
                 mailRepository.setReadStatus(messageId, isRead = true)

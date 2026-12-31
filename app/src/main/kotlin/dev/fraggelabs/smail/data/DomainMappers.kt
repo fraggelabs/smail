@@ -141,16 +141,20 @@ internal object DomainMappers {
         isDefault = isDefault,
     )
 
-    fun FolderEntity.toDomain(): MailFolder = MailFolder(
-        id = id,
-        accountId = accountId,
-        fullName = fullName,
-        displayName = displayName,
-        role = runCatching { MailFolderRole.valueOf(role) }.getOrDefault(MailFolderRole.CUSTOM),
-        unreadCount = unreadCount,
-        totalCount = totalCount,
-        lastSyncedAtEpochMs = lastSyncedAtEpochMs,
-    )
+    fun FolderEntity.toDomain(): MailFolder {
+        val resolvedRole = runCatching { MailFolderRole.valueOf(role) }.getOrDefault(MailFolderRole.CUSTOM)
+        val normalizedDisplayName = if (resolvedRole == MailFolderRole.INBOX) "Inbox" else displayName
+        return MailFolder(
+            id = id,
+            accountId = accountId,
+            fullName = fullName,
+            displayName = normalizedDisplayName,
+            role = resolvedRole,
+            unreadCount = unreadCount,
+            totalCount = totalCount,
+            lastSyncedAtEpochMs = lastSyncedAtEpochMs,
+        )
+    }
 
     fun MessageEntity.toSummary(): MessageSummary = MessageSummary(
         id = id,

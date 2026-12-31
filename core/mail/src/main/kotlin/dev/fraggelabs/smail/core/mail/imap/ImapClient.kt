@@ -18,8 +18,10 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.eclipse.angus.mail.imap.IMAPFolder
+import org.eclipse.angus.mail.imap.IMAPMessage
 import org.eclipse.angus.mail.imap.IMAPStore
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 
 data class FlagUpdate(
@@ -38,6 +40,7 @@ data class FolderSyncSnapshot(
     val activeServerUids: Set<Long>,
     val unreadCount: Int,
     val totalCount: Int,
+    val unchanged: Boolean = false,
 )
 
 enum class AppendResult {
@@ -48,42 +51,42 @@ enum class AppendResult {
 /**
  * Stateless, TLS-hardened IMAP4rev1 client built on Eclipse Angus Mail.
  *
- * Every operation opens a hardened TLS connection, performs its work on [ioDispatcher],
- * and closes the folder and store cleanly (IMAP `LOGOUT`) in `finally` — zero persistent
- * background sockets and zero IMAP IDLE.
+ * Every operation (or scoped [withSession] sync batch) opens a hardened TLS connection,
+ * performs its work on [ioDispatcher], and closes folders and the store cleanly (IMAP `LOGOUT`)
+ * in `finally` — zero persistent background sockets and zero IMAP IDLE.
  */
 class ImapClient(
     private val sessionFactory: MailSessionFactory = MailSessionFactory(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
-    suspend fun verifyConnection(config: ImapServerConfig) = withStore(config) { store ->
-        SmailLogger.d(TAG, "Verified IMAP connection to ${config.host}:${config.port}")
-        store.isConnected
+    /**
+     * Opens a single TLS-hardened IMAP connection for a bounded sync batch and guarantees
+     * clean `LOGOUT` teardown in `finally`.
+     */
+    suspend fun <T> withSession(
+        config: ImapServerConfig,
+        block: suspend (ImapSession) -> T,
+    ): T = withContext(ioDispatcher) {
+        val (protocol, session) = sessionFactory.createImapSession(config)
+        val store = session.getStore(protocol) as IMAPStore
+        try {
+            store.connect(config.host, config.port, config.username, config.password)
+            block(ImapSession(store))
+        } finally {
+            runCatching {
+                if (store.isConnected) store.close()
+            }
+        }
     }
 
-    suspend fun listFolders(config: ImapServerConfig): List<RemoteFolder> = withStore(config) { store ->
-        val rawFolders = store.defaultFolder.list("*")
-        val result = mutableListOf<RemoteFolder>()
-        for (folder in rawFolders) {
-            if ((folder.type and Folder.HOLDS_MESSAGES) == 0) continue
-            val imapFolder = folder as? IMAPFolder
-            val attributes = runCatching { imapFolder?.attributes ?: emptyArray() }.getOrDefault(emptyArray())
-            val role = ImapFolderMapper.resolveRole(folder.fullName, attributes)
-            val unread = runCatching { folder.unreadMessageCount }.getOrDefault(0).coerceAtLeast(0)
-            val total = runCatching { folder.messageCount }.getOrDefault(0).coerceAtLeast(0)
-            val delimiter = runCatching { folder.separator.toString() }.getOrDefault("/")
-            val displayName = folder.name.ifBlank { folder.fullName }
-            result += RemoteFolder(
-                fullName = folder.fullName,
-                displayName = displayName,
-                role = role,
-                delimiter = delimiter,
-                unreadCount = unread,
-                totalCount = total,
-            )
-        }
-        result.sortedWith(compareBy<RemoteFolder> { roleSortOrder(it.role) }.thenBy { it.fullName.lowercase() })
+    suspend fun verifyConnection(config: ImapServerConfig): Boolean = withSession(config) { session ->
+        SmailLogger.d(TAG, "Verified IMAP connection to ${config.host}:${config.port}")
+        session.isConnected
+    }
+
+    suspend fun listFolders(config: ImapServerConfig): List<RemoteFolder> = withSession(config) { session ->
+        session.listFolders()
     }
 
     suspend fun fetchFolderSnapshot(
@@ -92,126 +95,34 @@ class ImapClient(
         lastSyncedUid: Long = 0L,
         knownUidValidity: Long = -1L,
         knownHighestModSeq: Long = -1L,
+        knownTotalCount: Int = -1,
         maxInitialWindow: Int = DEFAULT_INITIAL_WINDOW,
-    ): FolderSyncSnapshot = withFolder(config, folderName, Folder.READ_ONLY) { store, folder ->
-        val serverUidValidity = folder.uidValidity
-        val uidValidityChanged = knownUidValidity != -1L && knownUidValidity != serverUidValidity
-        val effectiveLastUid = if (uidValidityChanged) 0L else lastSyncedUid
-        val totalCount = folder.messageCount.coerceAtLeast(0)
-        val unreadCount = folder.unreadMessageCount.coerceAtLeast(0)
-
-        val supportsCondstore = runCatching { store.hasCapability("CONDSTORE") }.getOrDefault(false)
-        val serverHighestModSeq = if (supportsCondstore) {
-            runCatching { folder.highestModSeq }.getOrDefault(-1L)
-        } else {
-            -1L
-        }
-
-        if (totalCount == 0) {
-            return@withFolder FolderSyncSnapshot(
-                uidValidity = serverUidValidity,
-                highestModSeq = serverHighestModSeq,
-                highestUid = 0L,
-                uidValidityChanged = uidValidityChanged,
-                newEnvelopes = emptyList(),
-                flagUpdates = emptyList(),
-                activeServerUids = emptySet(),
-                unreadCount = 0,
-                totalCount = 0,
-            )
-        }
-
-        val windowStart = (totalCount - maxInitialWindow + 1).coerceAtLeast(1)
-        val partition = partitionWindowMessages(folder, windowStart, totalCount, effectiveLastUid)
-
-        val useCondstore = shouldQueryCondstore(
-            supportsCondstore = supportsCondstore,
-            uidValidityChanged = uidValidityChanged,
+    ): FolderSyncSnapshot = withSession(config) { session ->
+        session.fetchFolderSnapshot(
+            folderName = folderName,
+            lastSyncedUid = lastSyncedUid,
+            knownUidValidity = knownUidValidity,
             knownHighestModSeq = knownHighestModSeq,
-            serverHighestModSeq = serverHighestModSeq,
-            effectiveLastUid = effectiveLastUid,
+            knownTotalCount = knownTotalCount,
+            maxInitialWindow = maxInitialWindow,
         )
-        val refinedFlags = if (useCondstore) {
-            fetchCondstoreFlagUpdates(folder, effectiveLastUid, knownHighestModSeq, partition.flagUpdates)
-        } else {
-            partition.flagUpdates
-        }
-
-        val envelopes = fetchEnvelopesForMessages(folder, partition.newMessages)
-        val highestUid = maxOf(effectiveLastUid, partition.activeUids.maxOrNull() ?: 0L)
-
-        FolderSyncSnapshot(
-            uidValidity = serverUidValidity,
-            highestModSeq = serverHighestModSeq,
-            highestUid = highestUid,
-            uidValidityChanged = uidValidityChanged,
-            newEnvelopes = envelopes,
-            flagUpdates = refinedFlags,
-            activeServerUids = partition.activeUids,
-            unreadCount = unreadCount,
-            totalCount = totalCount,
-        )
-    }
-
-    private data class WindowPartition(
-        val activeUids: Set<Long>,
-        val newMessages: List<Pair<Long, MimeMessage>>,
-        val flagUpdates: List<FlagUpdate>,
-    )
-
-    private fun partitionWindowMessages(
-        folder: IMAPFolder,
-        windowStart: Int,
-        totalCount: Int,
-        effectiveLastUid: Long,
-    ): WindowPartition {
-        val windowMessages = folder.getMessages(windowStart, totalCount)
-        val uidFlagProfile = FetchProfile().apply {
-            add(UIDFolder.FetchProfileItem.UID)
-            add(FetchProfile.Item.FLAGS)
-        }
-        folder.fetch(windowMessages, uidFlagProfile)
-
-        val activeUids = linkedSetOf<Long>()
-        val newMessages = mutableListOf<Pair<Long, MimeMessage>>()
-        val flagUpdates = mutableListOf<FlagUpdate>()
-
-        for (msg in windowMessages) {
-            val uid = folder.getUID(msg)
-            if (uid <= 0L) continue
-            activeUids += uid
-            if (uid > effectiveLastUid) {
-                (msg as? MimeMessage)?.let { newMessages += uid to it }
-            } else {
-                val flags = msg.flags
-                flagUpdates += FlagUpdate(
-                    uid = uid,
-                    isRead = flags.contains(Flags.Flag.SEEN),
-                    isFlagged = flags.contains(Flags.Flag.FLAGGED),
-                )
-            }
-        }
-        return WindowPartition(activeUids, newMessages, flagUpdates)
-    }
-
-    private fun shouldQueryCondstore(
-        supportsCondstore: Boolean,
-        uidValidityChanged: Boolean,
-        knownHighestModSeq: Long,
-        serverHighestModSeq: Long,
-        effectiveLastUid: Long,
-    ): Boolean {
-        if (!supportsCondstore || uidValidityChanged) return false
-        return knownHighestModSeq > 0L && serverHighestModSeq > knownHighestModSeq && effectiveLastUid > 0L
     }
 
     suspend fun fetchMessageBody(
         config: ImapServerConfig,
         folderName: String,
         uid: Long,
-    ): ParsedMessageBody? = withFolder(config, folderName, Folder.READ_ONLY) { _, folder ->
-        val message = folder.getMessageByUID(uid) as? MimeMessage ?: return@withFolder null
-        MimeParser.parseBody(message)
+        expectedSizeBytes: Long = -1L,
+    ): ParsedMessageBody? = withSession(config) { session ->
+        session.fetchMessageBody(folderName, uid, expectedSizeBytes)
+    }
+
+    suspend fun fetchMessageBodies(
+        config: ImapServerConfig,
+        folderName: String,
+        uidsWithSizes: List<Pair<Long, Long>>,
+    ): Map<Long, ParsedMessageBody> = withSession(config) { session ->
+        session.fetchMessageBodies(folderName, uidsWithSizes)
     }
 
     suspend fun streamAttachment(
@@ -223,6 +134,7 @@ class ImapClient(
         maxBytes: Long,
     ): Boolean = withFolder(config, folderName, Folder.READ_ONLY) { _, folder ->
         val message = folder.getMessageByUID(uid) as? MimeMessage ?: return@withFolder false
+        (message as? IMAPMessage)?.peek = true
         MimeParser.streamAttachmentPart(message, partIndex, outputStream, maxBytes)
     }
 
@@ -305,6 +217,287 @@ class ImapClient(
         AppendResult.APPENDED
     }
 
+    /**
+     * Scoped handle bound to a single open [IMAPStore] inside [withSession].
+     */
+    inner class ImapSession internal constructor(
+        private val store: IMAPStore,
+    ) {
+        val isConnected: Boolean
+            get() = store.isConnected
+
+        fun listFolders(): List<RemoteFolder> {
+            val rawFolders = store.defaultFolder.list("*")
+            val result = mutableListOf<RemoteFolder>()
+            for (folder in rawFolders) {
+                if ((folder.type and Folder.HOLDS_MESSAGES) == 0) continue
+                val imapFolder = folder as? IMAPFolder
+                val attributes = runCatching { imapFolder?.attributes ?: emptyArray() }.getOrDefault(emptyArray())
+                val role = ImapFolderMapper.resolveRole(folder.fullName, attributes)
+                val delimiter = runCatching { folder.separator.toString() }.getOrDefault("/")
+                val displayName = if (role == FolderRole.INBOX) {
+                    "Inbox"
+                } else {
+                    folder.name.ifBlank { folder.fullName }
+                }
+                result += RemoteFolder(
+                    fullName = folder.fullName,
+                    displayName = displayName,
+                    role = role,
+                    delimiter = delimiter,
+                    unreadCount = 0,
+                    totalCount = 0,
+                )
+            }
+            return result.sortedWith(
+                compareBy<RemoteFolder> { roleSortOrder(it.role) }.thenBy { it.displayName.lowercase() },
+            )
+        }
+
+        fun fetchFolderSnapshot(
+            folderName: String,
+            lastSyncedUid: Long = 0L,
+            knownUidValidity: Long = -1L,
+            knownHighestModSeq: Long = -1L,
+            knownTotalCount: Int = -1,
+            maxInitialWindow: Int = DEFAULT_INITIAL_WINDOW,
+        ): FolderSyncSnapshot = withOpenFolder(folderName, Folder.READ_ONLY) { folder ->
+            val serverUidValidity = folder.uidValidity
+            val uidValidityChanged = knownUidValidity != -1L && knownUidValidity != serverUidValidity
+            val effectiveLastUid = if (uidValidityChanged) 0L else lastSyncedUid
+            val totalCount = folder.messageCount.coerceAtLeast(0)
+
+            val supportsCondstore = runCatching { store.hasCapability("CONDSTORE") }.getOrDefault(false)
+            val serverHighestModSeq = if (supportsCondstore) {
+                runCatching { folder.highestModSeq }.getOrDefault(-1L)
+            } else {
+                -1L
+            }
+
+            if (totalCount == 0) {
+                return@withOpenFolder FolderSyncSnapshot(
+                    uidValidity = serverUidValidity,
+                    highestModSeq = serverHighestModSeq,
+                    highestUid = 0L,
+                    uidValidityChanged = uidValidityChanged,
+                    newEnvelopes = emptyList(),
+                    flagUpdates = emptyList(),
+                    activeServerUids = emptySet(),
+                    unreadCount = 0,
+                    totalCount = 0,
+                )
+            }
+
+            // RFC 7162 fast-path: if UIDVALIDITY, HIGHESTMODSEQ, and EXISTS are identical,
+            // nothing in the mailbox changed (no new mail, no flag changes, no expunges).
+            if (
+                isFolderUnchanged(
+                    supportsCondstore = supportsCondstore,
+                    uidValidityChanged = uidValidityChanged,
+                    knownHighestModSeq = knownHighestModSeq,
+                    serverHighestModSeq = serverHighestModSeq,
+                    knownTotalCount = knownTotalCount,
+                    totalCount = totalCount,
+                    effectiveLastUid = effectiveLastUid,
+                )
+            ) {
+                return@withOpenFolder FolderSyncSnapshot(
+                    uidValidity = serverUidValidity,
+                    highestModSeq = serverHighestModSeq,
+                    highestUid = effectiveLastUid,
+                    uidValidityChanged = false,
+                    newEnvelopes = emptyList(),
+                    flagUpdates = emptyList(),
+                    activeServerUids = emptySet(),
+                    unreadCount = 0,
+                    totalCount = totalCount,
+                    unchanged = true,
+                )
+            }
+
+            val windowStart = (totalCount - maxInitialWindow + 1).coerceAtLeast(1)
+            val partition = partitionWindowMessages(folder, windowStart, totalCount, effectiveLastUid)
+
+            val useCondstore = shouldQueryCondstore(
+                supportsCondstore = supportsCondstore,
+                uidValidityChanged = uidValidityChanged,
+                knownHighestModSeq = knownHighestModSeq,
+                serverHighestModSeq = serverHighestModSeq,
+                effectiveLastUid = effectiveLastUid,
+            )
+            val refinedFlags = if (useCondstore) {
+                fetchCondstoreFlagUpdates(folder, effectiveLastUid, knownHighestModSeq, partition.flagUpdates)
+            } else {
+                partition.flagUpdates
+            }
+
+            val envelopes = fetchEnvelopesForMessages(folder, partition.newMessages)
+            val highestUid = maxOf(effectiveLastUid, partition.activeUids.maxOrNull() ?: 0L)
+
+            FolderSyncSnapshot(
+                uidValidity = serverUidValidity,
+                highestModSeq = serverHighestModSeq,
+                highestUid = highestUid,
+                uidValidityChanged = uidValidityChanged,
+                newEnvelopes = envelopes,
+                flagUpdates = refinedFlags,
+                activeServerUids = partition.activeUids,
+                unreadCount = 0,
+                totalCount = totalCount,
+            )
+        }
+
+        fun fetchMessageBody(
+            folderName: String,
+            uid: Long,
+            expectedSizeBytes: Long = -1L,
+        ): ParsedMessageBody? = withOpenFolder(folderName, Folder.READ_ONLY) { folder ->
+            val message = folder.getMessageByUID(uid) as? MimeMessage ?: return@withOpenFolder null
+            parseRemoteMessageFast(message, expectedSizeBytes)
+        }
+
+        fun fetchMessageBodies(
+            folderName: String,
+            uidsWithSizes: List<Pair<Long, Long>>,
+        ): Map<Long, ParsedMessageBody> {
+            if (uidsWithSizes.isEmpty()) return emptyMap()
+            return withOpenFolder(folderName, Folder.READ_ONLY) { folder ->
+                val sizeByUid = uidsWithSizes.toMap()
+                val uids = uidsWithSizes.map { it.first }.toLongArray()
+                val messages = folder.getMessagesByUID(uids).filterIsInstance<MimeMessage>()
+                val results = linkedMapOf<Long, ParsedMessageBody>()
+                messages.forEach { mime ->
+                    val uid = runCatching { folder.getUID(mime) }.getOrDefault(-1L)
+                    if (uid > 0L) {
+                        val expectedSize = sizeByUid[uid] ?: -1L
+                        runCatching { parseRemoteMessageFast(mime, expectedSize) }
+                            .getOrNull()
+                            ?.let { results[uid] = it }
+                    }
+                }
+                results
+            }
+        }
+
+        private fun <T> withOpenFolder(
+            folderName: String,
+            mode: Int,
+            block: (IMAPFolder) -> T,
+        ): T {
+            val folder = store.getFolder(folderName) as? IMAPFolder
+                ?: error("IMAP folder not found: $folderName")
+            return try {
+                folder.open(mode)
+                block(folder)
+            } finally {
+                runCatching {
+                    if (folder.isOpen) folder.close(false)
+                }
+            }
+        }
+    }
+
+    private fun parseRemoteMessageFast(
+        message: MimeMessage,
+        expectedSizeBytes: Long,
+    ): ParsedMessageBody {
+        val imapMsg = message as? IMAPMessage
+        imapMsg?.peek = true
+        val canSingleShot = imapMsg != null &&
+            (expectedSizeBytes in 1..FAST_FULL_FETCH_MAX_BYTES || expectedSizeBytes < 0L)
+        if (canSingleShot) {
+            val rawBytes = readBoundedMimeStream(imapMsg)
+            if (rawBytes != null) {
+                val offline = MimeMessage(sessionFactory.createOfflineSession(), ByteArrayInputStream(rawBytes))
+                return MimeParser.parseBody(offline)
+            }
+        }
+        return MimeParser.parseBody(message)
+    }
+
+    private fun readBoundedMimeStream(message: IMAPMessage): ByteArray? = runCatching {
+        message.mimeStream.use { input ->
+            val out = ByteArrayOutputStream(DEFAULT_STREAM_BUFFER)
+            val buffer = ByteArray(DEFAULT_STREAM_BUFFER)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                total += read
+                if (total > FAST_FULL_FETCH_MAX_BYTES) return null
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+    }.getOrNull()
+
+    private data class WindowPartition(
+        val activeUids: Set<Long>,
+        val newMessages: List<Pair<Long, MimeMessage>>,
+        val flagUpdates: List<FlagUpdate>,
+    )
+
+    private fun partitionWindowMessages(
+        folder: IMAPFolder,
+        windowStart: Int,
+        totalCount: Int,
+        effectiveLastUid: Long,
+    ): WindowPartition {
+        val windowMessages = folder.getMessages(windowStart, totalCount)
+        val uidFlagProfile = FetchProfile().apply {
+            add(UIDFolder.FetchProfileItem.UID)
+            add(FetchProfile.Item.FLAGS)
+        }
+        folder.fetch(windowMessages, uidFlagProfile)
+
+        val activeUids = linkedSetOf<Long>()
+        val newMessages = mutableListOf<Pair<Long, MimeMessage>>()
+        val flagUpdates = mutableListOf<FlagUpdate>()
+
+        for (msg in windowMessages) {
+            val uid = folder.getUID(msg)
+            if (uid <= 0L) continue
+            activeUids += uid
+            if (uid > effectiveLastUid) {
+                (msg as? MimeMessage)?.let { newMessages += uid to it }
+            } else {
+                val flags = msg.flags
+                flagUpdates += FlagUpdate(
+                    uid = uid,
+                    isRead = flags.contains(Flags.Flag.SEEN),
+                    isFlagged = flags.contains(Flags.Flag.FLAGGED),
+                )
+            }
+        }
+        return WindowPartition(activeUids, newMessages, flagUpdates)
+    }
+
+    private fun isFolderUnchanged(
+        supportsCondstore: Boolean,
+        uidValidityChanged: Boolean,
+        knownHighestModSeq: Long,
+        serverHighestModSeq: Long,
+        knownTotalCount: Int,
+        totalCount: Int,
+        effectiveLastUid: Long,
+    ): Boolean {
+        if (!supportsCondstore || uidValidityChanged || effectiveLastUid <= 0L) return false
+        val modSeqMatches = knownHighestModSeq > 0L && serverHighestModSeq == knownHighestModSeq
+        val countMatches = knownTotalCount >= 0 && totalCount == knownTotalCount
+        return modSeqMatches && countMatches
+    }
+
+    private fun shouldQueryCondstore(
+        supportsCondstore: Boolean,
+        uidValidityChanged: Boolean,
+        knownHighestModSeq: Long,
+        serverHighestModSeq: Long,
+        effectiveLastUid: Long,
+    ): Boolean {
+        if (!supportsCondstore || uidValidityChanged) return false
+        return knownHighestModSeq > 0L && serverHighestModSeq > knownHighestModSeq && effectiveLastUid > 0L
+    }
+
     private fun fetchEnvelopesForMessages(
         folder: IMAPFolder,
         newMessages: List<Pair<Long, MimeMessage>>,
@@ -352,15 +545,26 @@ class ImapClient(
         merged.values.toList()
     }.getOrDefault(fallback)
 
-    private suspend fun <T> withStore(
+    private suspend fun <T> withFolder(
         config: ImapServerConfig,
-        block: (IMAPStore) -> T,
+        folderName: String,
+        mode: Int,
+        block: (IMAPStore, IMAPFolder) -> T,
     ): T = withContext(ioDispatcher) {
         val (protocol, session) = sessionFactory.createImapSession(config)
         val store = session.getStore(protocol) as IMAPStore
         try {
             store.connect(config.host, config.port, config.username, config.password)
-            block(store)
+            val folder = store.getFolder(folderName) as? IMAPFolder
+                ?: error("IMAP folder not found: $folderName")
+            try {
+                folder.open(mode)
+                block(store, folder)
+            } finally {
+                runCatching {
+                    if (folder.isOpen) folder.close(false)
+                }
+            }
         } finally {
             runCatching {
                 if (store.isConnected) store.close()
@@ -368,28 +572,10 @@ class ImapClient(
         }
     }
 
-    private suspend fun <T> withFolder(
-        config: ImapServerConfig,
-        folderName: String,
-        mode: Int,
-        block: (IMAPStore, IMAPFolder) -> T,
-    ): T = withStore(config) { store ->
-        val folder = store.getFolder(folderName) as? IMAPFolder
-            ?: error("IMAP folder not found: $folderName")
-        try {
-            folder.open(mode)
-            block(store, folder)
-        } finally {
-            runCatching {
-                if (folder.isOpen) folder.close(false)
-            }
-        }
-    }
-
     private fun roleSortOrder(role: FolderRole): Int = when (role) {
         FolderRole.INBOX -> 0
-        FolderRole.DRAFTS -> 1
-        FolderRole.SENT -> 2
+        FolderRole.SENT -> 1
+        FolderRole.DRAFTS -> 2
         FolderRole.ARCHIVE -> 3
         FolderRole.JUNK -> 4
         FolderRole.TRASH -> 5
@@ -399,5 +585,7 @@ class ImapClient(
     companion object {
         private const val TAG = "ImapClient"
         const val DEFAULT_INITIAL_WINDOW: Int = 100
+        private const val FAST_FULL_FETCH_MAX_BYTES: Long = 2L * 1024L * 1024L
+        private const val DEFAULT_STREAM_BUFFER: Int = 16 * 1024
     }
 }

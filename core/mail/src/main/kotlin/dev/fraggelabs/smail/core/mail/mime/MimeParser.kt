@@ -15,6 +15,7 @@ import jakarta.mail.Multipart
 import jakarta.mail.Part
 import jakarta.mail.internet.ContentType
 import jakarta.mail.internet.InternetAddress
+import jakarta.mail.internet.MimeBodyPart
 import jakarta.mail.internet.MimeMessage
 import jakarta.mail.internet.MimeUtility
 import java.io.ByteArrayOutputStream
@@ -136,6 +137,8 @@ object MimeParser {
     fun detectHasAttachments(part: Part, depth: Int = 0): Boolean {
         if (depth > MAX_MIME_DEPTH) return false
         if (isAttachmentPart(part)) return true
+        val mimeType = normalizedMimeType(part.contentType)
+        if (!mimeType.startsWith("multipart/")) return false
         val content = runCatching { part.content }.getOrNull()
         if (content is Multipart) {
             for (i in 0 until content.count) {
@@ -296,8 +299,11 @@ object MimeParser {
         }
     }
 
-    private fun extractContentId(part: Part): String? =
-        part.getHeader("Content-ID")?.firstOrNull()?.trim()?.trim('<', '>')?.takeIf { it.isNotEmpty() }
+    private fun extractContentId(part: Part): String? {
+        val directCid = (part as? MimeBodyPart)?.let { runCatching { it.contentID }.getOrNull() }
+        val raw = directCid ?: part.getHeader("Content-ID")?.firstOrNull()
+        return raw?.trim()?.trim('<', '>')?.takeIf { it.isNotEmpty() }
+    }
 
     private fun normalizedMimeType(contentType: String?): String =
         contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()

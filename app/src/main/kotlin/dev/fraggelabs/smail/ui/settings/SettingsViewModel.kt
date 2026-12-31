@@ -9,6 +9,7 @@ import dev.fraggelabs.smail.domain.model.Account
 import dev.fraggelabs.smail.domain.model.AppSettings
 import dev.fraggelabs.smail.domain.model.SenderAlias
 import dev.fraggelabs.smail.domain.model.SyncInterval
+import dev.fraggelabs.smail.domain.model.ThemeAccent
 import dev.fraggelabs.smail.domain.model.ThemeMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -36,9 +37,9 @@ data class SettingsUiState(
 
 sealed interface SettingsIntent {
     data class SetSyncInterval(val interval: SyncInterval) : SettingsIntent
-    data class SetWifiOnlySync(val enabled: Boolean) : SettingsIntent
     data class SetThemeMode(val mode: ThemeMode) : SettingsIntent
     data class SetDynamicColor(val enabled: Boolean) : SettingsIntent
+    data class SetThemeAccent(val accent: ThemeAccent) : SettingsIntent
     data class SetBlockRemoteImages(val enabled: Boolean) : SettingsIntent
     data class SetConfirmSuspiciousLinks(val enabled: Boolean) : SettingsIntent
     data class SetBlockScreenshots(val enabled: Boolean) : SettingsIntent
@@ -104,14 +105,14 @@ class SettingsViewModel @Inject constructor(
             is SettingsIntent.SetSyncInterval -> viewModelScope.launch {
                 settingsRepository.setSyncInterval(intent.interval)
             }
-            is SettingsIntent.SetWifiOnlySync -> viewModelScope.launch {
-                settingsRepository.setWifiOnlySync(intent.enabled)
-            }
             is SettingsIntent.SetThemeMode -> viewModelScope.launch {
                 settingsRepository.setThemeMode(intent.mode)
             }
             is SettingsIntent.SetDynamicColor -> viewModelScope.launch {
                 settingsRepository.setDynamicColor(intent.enabled)
+            }
+            is SettingsIntent.SetThemeAccent -> viewModelScope.launch {
+                settingsRepository.setThemeAccent(intent.accent)
             }
             is SettingsIntent.SetBlockRemoteImages -> viewModelScope.launch {
                 settingsRepository.setBlockRemoteImagesByDefault(intent.enabled)

@@ -55,6 +55,7 @@ class SyncCoordinator @Inject constructor(
 
     suspend fun syncAccounts(
         targetAccountId: String? = null,
+        priorityFolderId: String? = null,
         isScheduledSync: Boolean = false,
     ): SyncOutcome {
         val accounts = if (targetAccountId != null) {
@@ -71,7 +72,7 @@ class SyncCoordinator @Inject constructor(
         var syncedCount = 0
 
         for (account in accounts) {
-            when (val singleResult = syncSingleAccount(account)) {
+            when (val singleResult = syncSingleAccount(account, priorityFolderId)) {
                 is SingleAccountSyncResult.Synced -> {
                     discoveredNotifications += singleResult.newUnreadMessages
                     syncedCount++
@@ -106,7 +107,10 @@ class SyncCoordinator @Inject constructor(
         data object Skipped : SingleAccountSyncResult
     }
 
-    private suspend fun syncSingleAccount(account: AccountEntity): SingleAccountSyncResult {
+    private suspend fun syncSingleAccount(
+        account: AccountEntity,
+        priorityFolderId: String?,
+    ): SingleAccountSyncResult {
         val creds = try {
             credentialVault.getCredentials(account.id)
         } catch (e: KeystoreRecoveryRequiredException) {
@@ -118,8 +122,14 @@ class SyncCoordinator @Inject constructor(
         val smtpConfig = account.toSmtpConfig(creds)
         return try {
             flushOutboxInternal(account, imapConfig, smtpConfig)
-            val folders = syncFolders(account, imapConfig)
-            val newInboxItems = syncEssentialFolders(account, imapConfig, folders)
+            val newInboxItems = imapClient.withSession(imapConfig) { session ->
+                if (priorityFolderId != null) {
+                    syncPriorityFolderOnly(account, session, priorityFolderId)
+                } else {
+                    val folders = syncFolders(account, session)
+                    syncEssentialFolders(account, session, folders)
+                }
+            }
             accountDao.updateLastSyncedAt(account.id, System.currentTimeMillis())
             SingleAccountSyncResult.Synced(newInboxItems)
         } catch (e: MessagingException) {
@@ -308,11 +318,22 @@ class SyncCoordinator @Inject constructor(
         mimeFile.delete()
     }
 
+    private suspend fun syncPriorityFolderOnly(
+        account: AccountEntity,
+        session: ImapClient.ImapSession,
+        priorityFolderId: String,
+    ): List<NewMessageNotificationItem> {
+        val existingFolder = folderDao.getFolderById(priorityFolderId)
+        val targetFolder = existingFolder ?: syncFolders(account, session).firstOrNull { it.id == priorityFolderId }
+            ?: return emptyList()
+        return syncSingleFolder(account, session, targetFolder)
+    }
+
     private suspend fun syncFolders(
         account: AccountEntity,
-        imapConfig: ImapServerConfig,
+        session: ImapClient.ImapSession,
     ): List<FolderEntity> {
-        val remoteFolders = imapClient.listFolders(imapConfig)
+        val remoteFolders = session.listFolders()
         val existingById = folderDao.getFolders(account.id).associateBy { it.id }
 
         val merged = remoteFolders.map { remote ->
@@ -328,8 +349,8 @@ class SyncCoordinator @Inject constructor(
                 uidValidity = existing?.uidValidity ?: -1L,
                 highestModSeq = existing?.highestModSeq ?: -1L,
                 highestSyncedUid = existing?.highestSyncedUid ?: 0L,
-                unreadCount = remote.unreadCount,
-                totalCount = remote.totalCount,
+                unreadCount = existing?.unreadCount ?: remote.unreadCount,
+                totalCount = existing?.totalCount ?: remote.totalCount,
                 lastSyncedAtEpochMs = existing?.lastSyncedAtEpochMs,
             )
         }
@@ -347,7 +368,7 @@ class SyncCoordinator @Inject constructor(
 
     private suspend fun syncEssentialFolders(
         account: AccountEntity,
-        imapConfig: ImapServerConfig,
+        session: ImapClient.ImapSession,
         folders: List<FolderEntity>,
     ): List<NewMessageNotificationItem> {
         val targetRoles = setOf(
@@ -358,22 +379,35 @@ class SyncCoordinator @Inject constructor(
             MailFolderRole.TRASH.name,
         )
         val toSync = folders.filter { it.role in targetRoles }
-        return toSync.flatMap { folder -> syncSingleFolder(account, imapConfig, folder) }
+        return toSync.flatMap { folder -> syncSingleFolder(account, session, folder) }
     }
 
     private suspend fun syncSingleFolder(
         account: AccountEntity,
-        imapConfig: ImapServerConfig,
+        session: ImapClient.ImapSession,
         folder: FolderEntity,
     ): List<NewMessageNotificationItem> {
         val previousHighestUid = folder.highestSyncedUid
-        val snapshot = imapClient.fetchFolderSnapshot(
-            config = imapConfig,
+        val snapshot = session.fetchFolderSnapshot(
             folderName = folder.fullName,
             lastSyncedUid = previousHighestUid,
             knownUidValidity = folder.uidValidity,
             knownHighestModSeq = folder.highestModSeq,
+            knownTotalCount = folder.totalCount,
         )
+
+        if (snapshot.unchanged) {
+            folderDao.updateSyncState(
+                folderId = folder.id,
+                uidValidity = snapshot.uidValidity,
+                highestModSeq = snapshot.highestModSeq,
+                highestSyncedUid = previousHighestUid,
+                unreadCount = folder.unreadCount,
+                totalCount = snapshot.totalCount,
+                syncedAtMs = System.currentTimeMillis(),
+            )
+            return emptyList()
+        }
 
         if (snapshot.uidValidityChanged) {
             messageDao.clearFolderMessagesWithFts(folder.id)

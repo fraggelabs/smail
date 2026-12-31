@@ -15,7 +15,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 interface SyncScheduleController {
-    fun applyPeriodicSchedule(interval: SyncInterval, wifiOnly: Boolean)
+    fun applyPeriodicSchedule(interval: SyncInterval)
     fun cancelPeriodicSchedule()
     fun enqueueImmediateSync(accountId: String? = null)
     fun enqueueOutboxFlush()
@@ -31,7 +31,7 @@ class SyncScheduler @Inject constructor(
     private val workManager: WorkManager,
 ) : SyncScheduleController {
 
-    override fun applyPeriodicSchedule(interval: SyncInterval, wifiOnly: Boolean) {
+    override fun applyPeriodicSchedule(interval: SyncInterval) {
         val minutes = interval.minutes
         if (minutes == null) {
             cancelPeriodicSchedule()
@@ -39,7 +39,7 @@ class SyncScheduler @Inject constructor(
         }
 
         val constraints = Constraints.Builder()
-            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
         val request = PeriodicWorkRequestBuilder<ScheduledSyncWorker>(minutes, TimeUnit.MINUTES)

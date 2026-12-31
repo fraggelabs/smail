@@ -16,6 +16,14 @@ enum class ThemeMode {
     DARK,
 }
 
+enum class ThemeAccent {
+    OCEAN,
+    FOREST,
+    INDIGO,
+    TERRACOTTA,
+    GRAPHITE,
+}
+
 enum class MailTlsMode {
     IMPLICIT_TLS,
     STARTTLS,
@@ -49,9 +57,9 @@ enum class AutoconfigProgressStep {
 
 data class AppSettings(
     val syncInterval: SyncInterval = SyncInterval.MINUTES_30,
-    val wifiOnlySync: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = true,
+    val themeAccent: ThemeAccent = ThemeAccent.OCEAN,
     val blockRemoteImagesByDefault: Boolean = true,
     val confirmSuspiciousLinks: Boolean = true,
     val blockScreenshots: Boolean = false,

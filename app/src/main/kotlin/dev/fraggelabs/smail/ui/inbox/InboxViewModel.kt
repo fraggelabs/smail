@@ -78,6 +78,9 @@ class InboxViewModel @Inject constructor(
     val effects = _effects.receiveAsFlow()
 
     private var searchJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var lastPrefetchKey: String? = null
+    private val autoSyncedUnsyncedFolderIds = mutableSetOf<String>()
 
     init {
         observeAccountsAndVault()
@@ -165,20 +168,54 @@ class InboxViewModel @Inject constructor(
                         messages = messages,
                     )
                 }
+                if (activeFolder != null) {
+                    syncFolderIfNeverSynced(activeFolder)
+                    scheduleRecentBodyPrefetch(activeFolder.id, messages.firstOrNull()?.id)
+                }
             }
+        }
+    }
+
+    private fun syncFolderIfNeverSynced(folder: MailFolder) {
+        if (folder.lastSyncedAtEpochMs != null) return
+        if (!autoSyncedUnsyncedFolderIds.add(folder.id)) return
+        val accountId = folder.accountId
+        viewModelScope.launch {
+            mailRepository.refreshAccountNow(accountId = accountId, priorityFolderId = folder.id)
+        }
+    }
+
+    private fun scheduleRecentBodyPrefetch(folderId: String, topMessageId: String?) {
+        if (topMessageId == null) return
+        val key = "$folderId:$topMessageId"
+        if (lastPrefetchKey == key) return
+        lastPrefetchKey = key
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch {
+            mailRepository.prefetchRecentBodies(folderId)
         }
     }
 
     private fun refreshActiveAccount() {
         val accountId = _state.value.activeAccount?.id ?: return
         if (_state.value.isRefreshing) return
+        val activeFolderId = _state.value.activeFolder?.id
 
         viewModelScope.launch {
             _state.update { it.copy(isRefreshing = true) }
-            val outcome = mailRepository.refreshAccountNow(accountId)
+            val outcome = mailRepository.refreshAccountNow(
+                accountId = accountId,
+                priorityFolderId = activeFolderId,
+            )
             _state.update { it.copy(isRefreshing = false) }
             when (outcome) {
-                is SyncOutcome.Success -> Unit
+                is SyncOutcome.Success -> {
+                    if (activeFolderId != null) {
+                        viewModelScope.launch {
+                            mailRepository.prefetchRecentBodies(activeFolderId)
+                        }
+                    }
+                }
                 is SyncOutcome.VaultRecoveryRequired -> {
                     _effects.send(InboxEffect.ShowSnackbar("Please re-enter your password to unlock credentials."))
                 }

@@ -66,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.preferredFrameRate
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -283,6 +284,7 @@ private fun ComposerFormBody(
             value = state.subject,
             onValueChange = { onIntent(ComposerIntent.UpdateSubject(it)) },
             placeholder = "Subject",
+            capitalization = KeyboardCapitalization.Sentences,
             modifier = Modifier.fillMaxWidth(),
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -308,6 +310,7 @@ private fun ComposerFormBody(
             value = state.body,
             onValueChange = { onIntent(ComposerIntent.UpdateBody(it)) },
             placeholder = { Text("Compose message...") },
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             colors = transparentTextFieldColors(),
             modifier = Modifier
                 .fillMaxWidth()
@@ -415,13 +418,17 @@ private fun TransparentComposeField(
     placeholder: String,
     modifier: Modifier = Modifier,
     keyboardType: KeyboardType = KeyboardType.Text,
+    capitalization: KeyboardCapitalization = KeyboardCapitalization.None,
 ) {
     TextField(
         value = value,
         onValueChange = onValueChange,
         placeholder = { Text(placeholder) },
         singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        keyboardOptions = KeyboardOptions(
+            capitalization = capitalization,
+            keyboardType = keyboardType,
+        ),
         colors = transparentTextFieldColors(),
         modifier = modifier,
     )

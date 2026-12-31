@@ -1,6 +1,11 @@
 package dev.fraggelabs.smail.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -13,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -20,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AlternateEmail
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -50,8 +57,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.preferredFrameRate
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -60,8 +72,10 @@ import dev.fraggelabs.smail.BuildConfig
 import dev.fraggelabs.smail.domain.model.Account
 import dev.fraggelabs.smail.domain.model.SenderAlias
 import dev.fraggelabs.smail.domain.model.SyncInterval
+import dev.fraggelabs.smail.domain.model.ThemeAccent
 import dev.fraggelabs.smail.domain.model.ThemeMode
 import dev.fraggelabs.smail.ui.components.TlsSecurityBadge
+import dev.fraggelabs.smail.ui.theme.SmailColorPalettes
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -188,14 +202,6 @@ private fun SyncSettingsCard(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(12.dp))
-        SettingsSwitchRow(
-            title = "Sync only on Wi-Fi",
-            subtitle = "Skip scheduled background checks on metered mobile data.",
-            checked = state.settings.wifiOnlySync,
-            onCheckedChange = { onIntent(SettingsIntent.SetWifiOnlySync(it)) },
-        )
     }
 }
 
@@ -240,6 +246,118 @@ private fun AppearanceSettingsCard(
             subtitle = "Adapt Material 3 Expressive palette to your wallpaper.",
             checked = state.settings.dynamicColor,
             onCheckedChange = { onIntent(SettingsIntent.SetDynamicColor(it)) },
+        )
+        AnimatedVisibility(visible = !state.settings.dynamicColor) {
+            AccentColorPicker(
+                selected = state.settings.themeAccent,
+                onSelect = { onIntent(SettingsIntent.SetThemeAccent(it)) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccentColorPicker(
+    selected: ThemeAccent,
+    onSelect: (ThemeAccent) -> Unit,
+) {
+    Column(modifier = Modifier.padding(top = 14.dp)) {
+        Text(
+            text = "Color theme",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .preferredFrameRate(FrameRateCategory.High),
+        ) {
+            ThemeAccent.entries.forEach { accent ->
+                AccentSwatchItem(
+                    accent = accent,
+                    selected = accent == selected,
+                    onClick = { onSelect(accent) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccentSwatchItem(
+    accent: ThemeAccent,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val preview = remember(accent) { SmailColorPalettes.preview(accent) }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            border = if (selected) {
+                BorderStroke(2.5.dp, MaterialTheme.colorScheme.primary)
+            } else {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            },
+            modifier = Modifier.size(46.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(3.dp)
+                    .clip(CircleShape),
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .background(preview.primary),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .background(preview.container),
+                    )
+                }
+                if (selected) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(preview.primary),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = "${preview.label} selected",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = preview.label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            ),
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
         )
     }
 }
@@ -423,6 +541,10 @@ private fun ManageAliasesSheet(
                 onValueChange = { onIntent(SettingsIntent.UpdateNewAliasName(it)) },
                 label = { Text("Display name (optional)") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    imeAction = ImeAction.Done,
+                ),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )

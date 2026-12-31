@@ -155,6 +155,12 @@ interface MessageDao {
     @Query("SELECT uid FROM messages WHERE folder_id = :folderId")
     suspend fun getUidsInFolder(folderId: String): List<Long>
 
+    @Query(
+        "SELECT * FROM messages WHERE folder_id = :folderId AND is_body_fetched = 0 " +
+            "AND size_bytes <= :maxSizeBytes ORDER BY received_at_epoch_ms DESC, uid DESC LIMIT :limit",
+    )
+    suspend fun getUnfetchedSmallMessages(folderId: String, maxSizeBytes: Long, limit: Int): List<MessageEntity>
+
     @Query("SELECT COUNT(*) FROM messages WHERE folder_id = :folderId AND is_read = 0")
     suspend fun countUnreadInFolder(folderId: String): Int
 
@@ -175,6 +181,9 @@ interface MessageDao {
 
     @Query("UPDATE messages SET is_body_fetched = 1 WHERE id = :messageId")
     suspend fun markBodyFetched(messageId: String)
+
+    @Query("UPDATE messages SET is_body_fetched = 1, snippet = :snippet WHERE id = :messageId")
+    suspend fun markBodyFetchedWithSnippet(messageId: String, snippet: String)
 
     @Query("UPDATE messages SET is_read = :isRead WHERE id = :messageId")
     suspend fun setReadStatus(messageId: String, isRead: Boolean)
@@ -241,12 +250,17 @@ interface MessageDao {
         body: MessageBodyEntity,
         attachments: List<AttachmentEntity>,
         ftsEntry: MessageFtsEntity,
+        snippet: String? = null,
     ) {
         upsertBody(body)
         if (attachments.isNotEmpty()) {
             upsertAttachments(attachments)
         }
-        markBodyFetched(message.id)
+        if (!snippet.isNullOrBlank()) {
+            markBodyFetchedWithSnippet(message.id, snippet)
+        } else {
+            markBodyFetched(message.id)
+        }
         deleteFtsByMessageId(message.id)
         insertFtsEntries(listOf(ftsEntry))
     }

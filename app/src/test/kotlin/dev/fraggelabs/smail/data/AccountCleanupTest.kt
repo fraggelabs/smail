@@ -196,7 +196,7 @@ class AccountCleanupTest {
 
     private class FakeScheduler : SyncScheduleController {
         var cancelCount = 0
-        override fun applyPeriodicSchedule(interval: SyncInterval, wifiOnly: Boolean) = Unit
+        override fun applyPeriodicSchedule(interval: SyncInterval) = Unit
         override fun cancelPeriodicSchedule() {
             cancelCount++
         }
@@ -321,6 +321,12 @@ class AccountCleanupTest {
         }
 
         override suspend fun getUidsInFolder(folderId: String): List<Long> = emptyList()
+        override suspend fun getUnfetchedSmallMessages(
+            folderId: String,
+            maxSizeBytes: Long,
+            limit: Int,
+        ): List<MessageEntity> = emptyList()
+
         override suspend fun countUnreadInFolder(folderId: String): Int = 0
         override suspend fun upsertMessages(messages: List<MessageEntity>) = Unit
         override suspend fun upsertMessage(message: MessageEntity) = Unit
@@ -328,6 +334,7 @@ class AccountCleanupTest {
         override suspend fun upsertAttachments(attachments: List<AttachmentEntity>) = Unit
         override suspend fun updateAttachmentCachePath(attachmentId: String, localPath: String?) = Unit
         override suspend fun markBodyFetched(messageId: String) = Unit
+        override suspend fun markBodyFetchedWithSnippet(messageId: String, snippet: String) = Unit
         override suspend fun setReadStatus(messageId: String, isRead: Boolean) = Unit
         override suspend fun updateFlagsByUid(folderId: String, uid: Long, isRead: Boolean, isFlagged: Boolean) = Unit
         override suspend fun deleteMessage(messageId: String) {

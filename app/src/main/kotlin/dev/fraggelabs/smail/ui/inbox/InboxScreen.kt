@@ -1,6 +1,9 @@
 package dev.fraggelabs.smail.ui.inbox
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -80,13 +83,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.preferredFrameRate
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.fraggelabs.smail.R
 import dev.fraggelabs.smail.domain.model.MailFolder
 import dev.fraggelabs.smail.domain.model.MailFolderRole
 import dev.fraggelabs.smail.domain.model.MessageSummary
@@ -111,6 +117,13 @@ fun InboxScreen(
     val listState = rememberLazyListState()
     val isFabExpanded by remember {
         derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 60 }
+    }
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+    BackHandler(enabled = state.isSearchActive && !drawerState.isOpen) {
+        viewModel.onIntent(InboxIntent.SetSearchActive(false))
     }
 
     LaunchedEffect(Unit) {
@@ -509,42 +522,10 @@ private fun FolderDrawerContent(
     onOpenSettings: () -> Unit,
 ) {
     ModalDrawerSheet(modifier = Modifier.width(304.dp)) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp)) {
-            Text(
-                text = "smail",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            state.activeAccount?.let { active ->
-                Text(
-                    text = active.emailAddress,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            // Minimalist single-account-first UI: account switcher ONLY appears if > 1 account exists.
-            if (state.accounts.size > 1) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    state.accounts.forEach { account ->
-                        FilterChip(
-                            selected = account.id == state.activeAccount?.id,
-                            onClick = { onSelectAccount(account.id) },
-                            label = {
-                                Text(
-                                    text = account.emailAddress.substringBefore('@'),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-        }
+        FolderDrawerHeader(
+            state = state,
+            onSelectAccount = onSelectAccount,
+        )
 
         HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
 
@@ -592,6 +573,71 @@ private fun FolderDrawerContent(
             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
         )
         Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun FolderDrawerHeader(
+    state: InboxUiState,
+    onSelectAccount: (String) -> Unit,
+) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                ),
+                modifier = Modifier.size(44.dp),
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.smail_logo),
+                    contentDescription = "smail logo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "smail",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                state.activeAccount?.let { active ->
+                    Text(
+                        text = active.emailAddress,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // Minimalist single-account-first UI: account switcher ONLY appears if > 1 account exists.
+        if (state.accounts.size > 1) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                state.accounts.forEach { account ->
+                    FilterChip(
+                        selected = account.id == state.activeAccount?.id,
+                        onClick = { onSelectAccount(account.id) },
+                        label = {
+                            Text(
+                                text = account.emailAddress.substringBefore('@'),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

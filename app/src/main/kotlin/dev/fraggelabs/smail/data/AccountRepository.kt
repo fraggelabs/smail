@@ -135,7 +135,7 @@ class AccountRepository @Inject constructor(
         )
 
         val settings = settingsRepository.getCurrentSettings()
-        syncScheduler.applyPeriodicSchedule(settings.syncInterval, settings.wifiOnlySync)
+        syncScheduler.applyPeriodicSchedule(settings.syncInterval)
         syncScheduler.enqueueImmediateSync(accountId)
 
         return entity.toDomain()

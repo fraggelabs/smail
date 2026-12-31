@@ -70,7 +70,7 @@ class MailSessionFactory(
             put("mail.$protocol.socketFactory.fallback", "false")
             put("mail.$protocol.ssl.socketFactory.fallback", "false")
             put("mail.$protocol.partialfetch", "true")
-            put("mail.$protocol.fetchsize", "65536")
+            put("mail.$protocol.fetchsize", "524288")
             if (config.tlsMode == TlsMode.IMPLICIT_TLS) {
                 put("mail.$protocol.ssl.enable", "true")
                 put("mail.$protocol.socketFactory", socketFactory)

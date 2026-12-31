@@ -543,6 +543,15 @@ class SyncCoordinatorTest {
         override suspend fun getUidsInFolder(folderId: String): List<Long> =
             messages.values.filter { it.folderId == folderId }.map { it.uid }
 
+        override suspend fun getUnfetchedSmallMessages(
+            folderId: String,
+            maxSizeBytes: Long,
+            limit: Int,
+        ): List<MessageEntity> = messages.values
+            .filter { it.folderId == folderId && !it.isBodyFetched && it.sizeBytes <= maxSizeBytes }
+            .sortedWith(compareByDescending<MessageEntity> { it.receivedAtEpochMs }.thenByDescending { it.uid })
+            .take(limit)
+
         override suspend fun countUnreadInFolder(folderId: String): Int =
             messages.values.count { it.folderId == folderId && !it.isRead }
 
@@ -568,6 +577,10 @@ class SyncCoordinatorTest {
 
         override suspend fun markBodyFetched(messageId: String) {
             messages[messageId]?.let { messages[messageId] = it.copy(isBodyFetched = true) }
+        }
+
+        override suspend fun markBodyFetchedWithSnippet(messageId: String, snippet: String) {
+            messages[messageId]?.let { messages[messageId] = it.copy(isBodyFetched = true, snippet = snippet) }
         }
 
         override suspend fun setReadStatus(messageId: String, isRead: Boolean) {

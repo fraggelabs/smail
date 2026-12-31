@@ -38,6 +38,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -55,11 +56,25 @@ class MailRepository @Inject constructor(
     private val syncScheduler: SyncScheduler,
 ) {
 
-    suspend fun refreshAccountNow(accountId: String): SyncOutcome =
-        syncCoordinator.syncAccounts(targetAccountId = accountId, isScheduledSync = false)
+    private val prefetchingFolders = ConcurrentHashMap.newKeySet<String>()
+
+    suspend fun refreshAccountNow(
+        accountId: String,
+        priorityFolderId: String? = null,
+    ): SyncOutcome = syncCoordinator.syncAccounts(
+        targetAccountId = accountId,
+        priorityFolderId = priorityFolderId,
+        isScheduledSync = false,
+    )
 
     fun observeFolders(accountId: String): Flow<List<MailFolder>> =
-        folderDao.observeFolders(accountId).map { list -> list.map { it.toDomain() } }
+        folderDao.observeFolders(accountId).map { list ->
+            list.map { it.toDomain() }
+                .sortedWith(
+                    compareBy<MailFolder> { folderSortOrder(it.role) }
+                        .thenBy { it.displayName.lowercase() },
+                )
+        }
 
     fun observeMessages(folderId: String): Flow<List<MessageSummary>> =
         messageDao.observeMessagesInFolder(folderId).map { list -> list.map { it.toSummary() } }
@@ -80,6 +95,11 @@ class MailRepository @Inject constructor(
         return messageDao.searchMessages(accountId, safeFtsQuery).map { it.toSummary() }
     }
 
+    suspend fun isMessageBodyCached(messageId: String): Boolean {
+        val existingBody = messageDao.getMessageBody(messageId)
+        return existingBody != null && existingBody.sanitizerVersion >= SecurityConstants.HTML_SANITIZER_VERSION
+    }
+
     /**
      * Loads a message body from Room cache, or fetches and sanitizes it on demand via IMAP.
      *
@@ -89,8 +109,7 @@ class MailRepository @Inject constructor(
      */
     suspend fun ensureMessageBodyLoaded(messageId: String): Boolean {
         val message = messageDao.getMessageById(messageId) ?: return false
-        val existingBody = messageDao.getMessageBody(messageId)
-        if (existingBody != null && existingBody.sanitizerVersion >= SecurityConstants.HTML_SANITIZER_VERSION) {
+        if (isMessageBodyCached(messageId)) {
             return true
         }
 
@@ -102,11 +121,54 @@ class MailRepository @Inject constructor(
             config = account.toImapConfig(creds),
             folderName = folder.fullName,
             uid = message.uid,
+            expectedSizeBytes = message.sizeBytes,
         ) ?: return false
 
         cacheInlineParts(message.id, parsed.inlineParts)
         persistParsedMessageBody(message, parsed)
         return true
+    }
+
+    /**
+     * Silently prefetches the newest small unfetched messages in [folderId] over a single
+     * IMAP session so tapping recent emails opens instantaneously from Room cache.
+     */
+    suspend fun prefetchRecentBodies(
+        folderId: String,
+        limit: Int = PREFETCH_RECENT_LIMIT,
+    ) {
+        if (!prefetchingFolders.add(folderId)) return
+        try {
+            val candidates = messageDao.getUnfetchedSmallMessages(
+                folderId = folderId,
+                maxSizeBytes = PREFETCH_MAX_MESSAGE_BYTES,
+                limit = limit,
+            )
+            if (candidates.isEmpty()) return
+
+            val folder = folderDao.getFolderById(folderId) ?: return
+            val account = accountDao.getAccountById(folder.accountId) ?: return
+            if (account.needsReauth) return
+            val creds = runCatching { credentialVault.getCredentials(account.id) }.getOrNull() ?: return
+
+            val uidsWithSizes = candidates.map { it.uid to it.sizeBytes }
+            val fetchedByUid = runCatching {
+                imapClient.fetchMessageBodies(
+                    config = account.toImapConfig(creds),
+                    folderName = folder.fullName,
+                    uidsWithSizes = uidsWithSizes,
+                )
+            }.getOrDefault(emptyMap())
+
+            val byUid = candidates.associateBy { it.uid }
+            fetchedByUid.forEach { (uid, parsed) ->
+                val entity = byUid[uid] ?: return@forEach
+                cacheInlineParts(entity.id, parsed.inlineParts)
+                persistParsedMessageBody(entity, parsed)
+            }
+        } finally {
+            prefetchingFolders.remove(folderId)
+        }
     }
 
     private suspend fun cacheInlineParts(
@@ -171,6 +233,7 @@ class MailRepository @Inject constructor(
             body = bodyEntity,
             attachments = attachmentEntities,
             ftsEntry = ftsEntry,
+            snippet = parsed.snippet.takeIf { it.isNotBlank() },
         )
     }
 
@@ -352,7 +415,19 @@ class MailRepository @Inject constructor(
         file
     }
 
+    private fun folderSortOrder(role: MailFolderRole): Int = when (role) {
+        MailFolderRole.INBOX -> 0
+        MailFolderRole.SENT -> 1
+        MailFolderRole.DRAFTS -> 2
+        MailFolderRole.ARCHIVE -> 3
+        MailFolderRole.JUNK -> 4
+        MailFolderRole.TRASH -> 5
+        MailFolderRole.CUSTOM -> 6
+    }
+
     companion object {
         private const val MAX_ATTACHMENT_DOWNLOAD_BYTES: Long = 50L * 1024L * 1024L
+        private const val PREFETCH_RECENT_LIMIT: Int = 8
+        private const val PREFETCH_MAX_MESSAGE_BYTES: Long = 256L * 1024L
     }
 }

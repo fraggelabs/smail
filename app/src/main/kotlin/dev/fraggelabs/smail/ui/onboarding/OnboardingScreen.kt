@@ -68,6 +68,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -257,7 +258,10 @@ private fun EmailEntryStep(
             onValueChange = { onIntent(OnboardingIntent.UpdateDisplayName(it)) },
             placeholder = "Alex Lindqvist",
             enabled = !state.isDiscovering,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Words,
+                imeAction = ImeAction.Done,
+            ),
             keyboardActions = KeyboardActions(onDone = { onIntent(OnboardingIntent.StartDiscovery) }),
         )
 
@@ -643,6 +647,10 @@ private fun AliasesOptionalStep(
             onValueChange = { onIntent(OnboardingIntent.UpdateAliasName(it)) },
             placeholder = "Billing",
             enabled = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Words,
+                imeAction = ImeAction.Done,
+            ),
         )
         Spacer(modifier = Modifier.height(12.dp))
         FilledTonalButton(

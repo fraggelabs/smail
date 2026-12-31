@@ -1,6 +1,7 @@
 package dev.fraggelabs.smail.core.mail.autoconfig
 
 import dev.fraggelabs.smail.core.security.SecurityConstants
+import dev.fraggelabs.smail.core.security.SmailLogger
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 import java.io.StringReader
@@ -47,13 +48,17 @@ internal object MozillaXmlParser {
                 isNamespaceAware = false
                 isValidating = false
                 isExpandEntityReferences = false
-                isXIncludeAware = false
+                // Android's Harmony/Expat DocumentBuilderFactory throws UnsupportedOperationException
+                // on setXIncludeAware(false); apply it safely when supported (e.g. JVM Xerces).
+                runCatching { isXIncludeAware = false }
                 setFeatureSafely("http://apache.org/xml/features/disallow-doctype-decl", true)
                 setFeatureSafely("http://xml.org/sax/features/external-general-entities", false)
                 setFeatureSafely("http://xml.org/sax/features/external-parameter-entities", false)
                 setFeatureSafely("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
             }
             factory.newDocumentBuilder().parse(InputSource(StringReader(xml)))
+        }.onFailure { err ->
+            SmailLogger.w(TAG, "Failed to parse autoconfig XML: ${err.javaClass.simpleName}")
         }.getOrNull() ?: return null
 
         val root = document.documentElement ?: return null
@@ -108,4 +113,6 @@ internal object MozillaXmlParser {
     private fun DocumentBuilderFactory.setFeatureSafely(name: String, value: Boolean) {
         runCatching { setFeature(name, value) }
     }
+
+    private const val TAG = "MozillaXmlParser"
 }

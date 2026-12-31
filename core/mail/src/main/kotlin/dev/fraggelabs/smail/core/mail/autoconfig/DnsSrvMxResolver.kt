@@ -101,47 +101,52 @@ object MiniDnsWireCodec {
 }
 
 /**
- * Android platform DNS lookup using `android.net.DnsResolver.rawQuery()`.
+ * Android platform DNS lookup using `android.net.DnsResolver.rawQuery(network, dname, nsClass, nsType, ...)`.
  *
- * Automatically honors Android Private DNS (DoT/DoH) and active VPN DNS routing without
- * opening raw UDP sockets.
+ * Delegates wire-query construction (transaction ID, EDNS0, flags) to Android's `netd` resolver
+ * so Private DNS (DoT/DoH) and active VPN DNS routing work reliably across Android versions,
+ * while parsing the raw RFC 1035 answer packet with [MiniDnsWireCodec].
  */
 class AndroidDnsResolverLookup(
     private val executor: Executor = Executors.newSingleThreadExecutor(),
 ) : DnsLookup {
 
     override suspend fun querySrv(name: String): List<SrvRecord> {
-        val query = MiniDnsWireCodec.buildQueryPacket(name, Record.TYPE.SRV)
-        val response = executeRawQuery(query) ?: return emptyList()
+        val response = executeTypedRawQuery(name, TYPE_SRV) ?: return emptyList()
         return MiniDnsWireCodec.parseSrvResponse(response)
     }
 
     override suspend fun queryMx(domain: String): List<MxRecord> {
-        val query = MiniDnsWireCodec.buildQueryPacket(domain, Record.TYPE.MX)
-        val response = executeRawQuery(query) ?: return emptyList()
+        val response = executeTypedRawQuery(domain, TYPE_MX) ?: return emptyList()
         return MiniDnsWireCodec.parseMxResponse(response)
     }
 
-    private suspend fun executeRawQuery(queryBytes: ByteArray): ByteArray? =
+    private suspend fun executeTypedRawQuery(dname: String, nsType: Int): ByteArray? =
         suspendCancellableCoroutine { continuation ->
             val cancellationSignal = CancellationSignal()
             continuation.invokeOnCancellation { cancellationSignal.cancel() }
 
             DnsResolver.getInstance().rawQuery(
                 null,
-                queryBytes,
+                dname,
+                DnsResolver.CLASS_IN,
+                nsType,
                 DnsResolver.FLAG_EMPTY,
                 executor,
                 cancellationSignal,
                 object : DnsResolver.Callback<ByteArray> {
                     override fun onAnswer(answer: ByteArray, rcode: Int) {
+                        SmailLogger.d(
+                            TAG,
+                            "rawQuery($dname, type=$nsType) rcode=$rcode bytes=${answer.size}",
+                        )
                         if (continuation.isActive) {
-                            continuation.resume(if (rcode == 0) answer else null)
+                            continuation.resume(if (rcode == 0 && answer.isNotEmpty()) answer else null)
                         }
                     }
 
                     override fun onError(error: DnsResolver.DnsException) {
-                        SmailLogger.w(TAG, "DnsResolver rawQuery failed with code ${error.code}")
+                        SmailLogger.w(TAG, "DnsResolver rawQuery($dname, type=$nsType) failed: ${error.code}", error)
                         if (continuation.isActive) {
                             continuation.resume(null)
                         }
@@ -152,5 +157,7 @@ class AndroidDnsResolverLookup(
 
     companion object {
         private const val TAG = "AndroidDnsResolver"
+        private const val TYPE_MX = 15
+        private const val TYPE_SRV = 33
     }
 }

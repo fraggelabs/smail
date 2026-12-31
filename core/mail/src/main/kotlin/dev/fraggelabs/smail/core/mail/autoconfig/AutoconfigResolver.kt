@@ -81,32 +81,58 @@ class AutoconfigResolver(
         // Stage 3: MX Record Resolution + Provider Autoconfig / Mozilla ISPDB
         onStageChanged(AutoconfigStage.CHECKING_MX_RECORDS)
         val mxBaseDomains = resolveMxBaseDomains(domain)
+        SmailLogger.d(TAG, "Resolved MX base domains for $domain: $mxBaseDomains")
 
         if (mxBaseDomains.isNotEmpty()) {
             onStageChanged(AutoconfigStage.CHECKING_PROVIDER)
-            for (mxDomain in mxBaseDomains) {
-                if (mxDomain == domain) continue
-                fetchAndFilterXml(
-                    url = endpoints.domainAutoconfigUrl(mxDomain),
-                    emailAddress = validEmail,
-                    source = DiscoverySource.MX_PROVIDER_AUTOCONFIG,
-                    resolvedDomain = mxDomain,
-                )?.let { return@withContext it }
-            }
+            discoverViaMxProvider(validEmail, domain, mxBaseDomains)?.let { return@withContext it }
         }
 
         onStageChanged(AutoconfigStage.CHECKING_ISPDB)
+        discoverViaIspdb(validEmail, domain, mxBaseDomains)?.let { return@withContext it }
+
+        null
+    }
+
+    private fun discoverViaMxProvider(
+        emailAddress: String,
+        domain: String,
+        mxBaseDomains: List<String>,
+    ): DiscoveredMailConfig? {
+        for (mxDomain in mxBaseDomains) {
+            if (mxDomain == domain) continue
+            fetchAndFilterXml(
+                url = endpoints.domainAutoconfigUrl(mxDomain),
+                emailAddress = emailAddress,
+                source = DiscoverySource.MX_PROVIDER_AUTOCONFIG,
+                resolvedDomain = mxDomain,
+            )?.let { return it }
+
+            fetchAndFilterXml(
+                url = endpoints.wellKnownAutoconfigUrl(mxDomain),
+                emailAddress = emailAddress,
+                source = DiscoverySource.MX_PROVIDER_AUTOCONFIG,
+                resolvedDomain = mxDomain,
+            )?.let { return it }
+        }
+        return null
+    }
+
+    private fun discoverViaIspdb(
+        emailAddress: String,
+        domain: String,
+        mxBaseDomains: List<String>,
+    ): DiscoveredMailConfig? {
         val ispdbCandidates = linkedSetOf(domain).apply { addAll(mxBaseDomains) }
         for (candidateDomain in ispdbCandidates) {
             fetchAndFilterXml(
                 url = endpoints.ispdbUrl(candidateDomain),
-                emailAddress = validEmail,
+                emailAddress = emailAddress,
                 source = DiscoverySource.MOZILLA_ISPDB,
                 resolvedDomain = candidateDomain,
-            )?.let { return@withContext it }
+            )?.let { return it }
         }
-
-        null
+        return null
     }
 
     private suspend fun discoverViaSrv(emailAddress: String, domain: String): DiscoveredMailConfig? {

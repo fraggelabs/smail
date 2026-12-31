@@ -16,8 +16,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -71,6 +73,7 @@ class ReaderViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val activeIdFlow = MutableStateFlow<String?>(null)
+    private var defaultBlockRemoteImages: Boolean = true
 
     private val _state = MutableStateFlow(ReaderUiState())
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
@@ -115,6 +118,7 @@ class ReaderViewModel @Inject constructor(
     private fun observeSettings() {
         viewModelScope.launch {
             settingsRepository.settings.collect { settings ->
+                defaultBlockRemoteImages = settings.blockRemoteImagesByDefault
                 _state.update {
                     it.copy(
                         allowRemoteImages = it.allowRemoteImages || !settings.blockRemoteImagesByDefault,
@@ -127,28 +131,29 @@ class ReaderViewModel @Inject constructor(
 
     private fun observeActiveMessage() {
         viewModelScope.launch {
-            activeIdFlow.flatMapLatest { id ->
+            val detailFlow = activeIdFlow.flatMapLatest { id ->
                 if (id == null) flowOf(null) else mailRepository.observeMessageDetail(id)
-            }.collect { detail ->
-                _state.update { it.copy(detail = detail) }
-            }
-        }
+            }.distinctUntilChanged()
 
-        viewModelScope.launch {
-            activeIdFlow.flatMapLatest { id ->
-                if (id == null) {
-                    flowOf(emptyList())
-                } else {
-                    mailRepository.observeMessageDetail(id).flatMapLatest { detail ->
-                        if (detail == null) {
+            launch {
+                detailFlow.collect { detail ->
+                    _state.update { it.copy(detail = detail) }
+                }
+            }
+
+            launch {
+                detailFlow
+                    .map { detail -> detail?.let { it.accountId to it.threadKey } }
+                    .distinctUntilChanged()
+                    .flatMapLatest { key ->
+                        if (key == null) {
                             flowOf(emptyList())
                         } else {
-                            mailRepository.observeThread(detail.accountId, detail.threadKey)
+                            mailRepository.observeThread(key.first, key.second)
                         }
+                    }.collect { thread ->
+                        _state.update { it.copy(threadMessages = thread) }
                     }
-                }
-            }.collect { thread ->
-                _state.update { it.copy(threadMessages = thread) }
             }
         }
     }
@@ -159,7 +164,7 @@ class ReaderViewModel @Inject constructor(
         _state.update {
             it.copy(
                 activeMessageId = messageId,
-                allowRemoteImages = false,
+                allowRemoteImages = !defaultBlockRemoteImages,
                 forceDarkCanvas = false,
                 pendingLinkConfirmation = null,
                 pendingDangerousAttachment = null,
@@ -168,14 +173,8 @@ class ReaderViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            val settings = settingsRepository.getCurrentSettings()
             val alreadyCached = mailRepository.isMessageBodyCached(messageId)
-            _state.update {
-                it.copy(
-                    allowRemoteImages = !settings.blockRemoteImagesByDefault,
-                    isLoadingBody = !alreadyCached,
-                )
-            }
+            _state.update { it.copy(isLoadingBody = !alreadyCached) }
             val loaded = if (alreadyCached) {
                 true
             } else {

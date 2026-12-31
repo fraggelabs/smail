@@ -84,6 +84,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -97,9 +98,11 @@ import dev.fraggelabs.smail.domain.model.MailFolder
 import dev.fraggelabs.smail.domain.model.MailFolderRole
 import dev.fraggelabs.smail.domain.model.MessageSummary
 import dev.fraggelabs.smail.ui.components.EmptyStateView
+import dev.fraggelabs.smail.ui.components.HardenedWebViewPool
 import dev.fraggelabs.smail.ui.components.RelativeTimeFormatter
 import dev.fraggelabs.smail.ui.components.SenderMonogramAvatar
 import dev.fraggelabs.smail.ui.theme.LocalIsDarkTheme
+import dev.fraggelabs.smail.ui.theme.smailScaffoldContainerColor
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -111,12 +114,17 @@ fun InboxScreen(
     viewModel: InboxViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val isFabExpanded by remember {
         derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 60 }
+    }
+
+    LaunchedEffect(Unit) {
+        HardenedWebViewPool.prewarm(context)
     }
 
     BackHandler(enabled = drawerState.isOpen) {
@@ -152,6 +160,7 @@ fun InboxScreen(
         },
     ) {
         Scaffold(
+            containerColor = smailScaffoldContainerColor(),
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 InboxSearchTopBar(
@@ -234,7 +243,8 @@ private fun InboxBodyContent(
             val isDarkTheme = LocalIsDarkTheme.current
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(bottom = 96.dp, top = 4.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .preferredFrameRate(FrameRateCategory.High),
@@ -268,9 +278,10 @@ private fun InboxSearchTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -355,14 +366,14 @@ private fun SwipeableMessageRow(
 
     SwipeToDismissBox(
         state = dismissState,
-        modifier = modifier,
+        modifier = modifier.clip(RoundedCornerShape(18.dp)),
         backgroundContent = {
             val direction = dismissState.dismissDirection
             val bgColor by animateColorAsState(
                 targetValue = when (direction) {
                     SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
                     SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.secondaryContainer
-                    SwipeToDismissBoxValue.Settled -> MaterialTheme.colorScheme.surface
+                    SwipeToDismissBoxValue.Settled -> Color.Transparent
                 },
                 label = "swipe_bg",
             )
@@ -414,58 +425,69 @@ private fun MessageRowContent(
     onClick: () -> Unit,
 ) {
     val isUnread = !message.isRead
-    val surfaceColor = if (isUnread) {
+    val cardColor = if (isUnread) {
         MaterialTheme.colorScheme.surfaceContainerLowest
     } else {
-        MaterialTheme.colorScheme.surface
+        MaterialTheme.colorScheme.surfaceContainerLow
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(surfaceColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.Top,
+    val borderColor = if (isUnread) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+    }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = cardColor,
+        border = BorderStroke(if (isUnread) 1.25.dp else 1.dp, borderColor),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        SenderMonogramAvatar(
-            displayLabel = message.from.label,
-            seedKey = message.from.address,
-            isDarkTheme = isDarkTheme,
-        )
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            MessageSenderHeader(message = message, isUnread = isUnread)
-            Spacer(modifier = Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = message.subject.ifBlank { "(No subject)" },
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (message.hasAttachments) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.Outlined.AttachFile,
-                        contentDescription = "Has attachments",
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            SenderMonogramAvatar(
+                displayLabel = message.from.label,
+                seedKey = message.from.address,
+                isDarkTheme = isDarkTheme,
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                MessageSenderHeader(message = message, isUnread = isUnread)
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = message.subject.ifBlank { "(No subject)" },
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (message.hasAttachments) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Outlined.AttachFile,
+                            contentDescription = "Has attachments",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (message.snippet.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = message.snippet,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-            if (message.snippet.isNotBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = message.snippet,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }

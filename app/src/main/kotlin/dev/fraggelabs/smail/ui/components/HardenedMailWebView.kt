@@ -1,12 +1,10 @@
 package dev.fraggelabs.smail.ui.components
 
-import android.annotation.SuppressLint
 import android.graphics.Color
-import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +29,7 @@ import dev.fraggelabs.smail.core.security.html.RasterImageSniffer
 import dev.fraggelabs.smail.core.security.html.SafeRemoteImageFetcher
 import dev.fraggelabs.smail.core.security.phishing.SanitizedLink
 import dev.fraggelabs.smail.domain.model.MessageBodyContent
+import dev.fraggelabs.smail.ui.theme.LocalThemeBackdropBrush
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -38,7 +37,7 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 
 /**
- * Strictly locked-down, zero-JavaScript HTML email renderer.
+ * Strictly locked-down, zero-JavaScript HTML email renderer backed by [HardenedWebViewPool].
  *
  * Security invariants:
  * - `javaScriptEnabled = false`, zero DOM/database storage, zero file/content access, zero cookies.
@@ -48,7 +47,55 @@ import java.nio.charset.StandardCharsets
  * - Opt-in remote image reload rewrites `data-smail-img-token` -> `/remote-img/<token>` in Kotlin
  *   and proxies only pre-approved HTTPS URLs through [SafeRemoteImageFetcher].
  */
-@SuppressLint("SetJavaScriptEnabled")
+private data class WebViewSurfaceStyle(
+    val showCardFrame: Boolean,
+    val cardColor: androidx.compose.ui.graphics.Color,
+    val textColorHex: String,
+    val linkColorHex: String,
+    val bgCss: String,
+    val webViewBgInt: Int,
+)
+
+@Composable
+private fun resolveWebViewSurfaceStyle(
+    isDarkTheme: Boolean,
+    forceDarkCanvas: Boolean,
+    hasComplexInlineStyling: Boolean,
+): WebViewSurfaceStyle {
+    val hasGradientBackdrop = LocalThemeBackdropBrush.current != null
+    val useLightPaperCard = isDarkTheme && hasComplexInlineStyling && !forceDarkCanvas
+    val colors = MaterialTheme.colorScheme
+    return when {
+        useLightPaperCard -> WebViewSurfaceStyle(
+            showCardFrame = true,
+            cardColor = androidx.compose.ui.graphics.Color(0xFFFAFAFA),
+            textColorHex = "#1C1B1F",
+            linkColorHex = "#1B4F8A",
+            bgCss = "#FAFAFA",
+            webViewBgInt = Color.parseColor("#FAFAFA"),
+        )
+        hasGradientBackdrop -> {
+            val surface = colors.surfaceContainerLowest
+            WebViewSurfaceStyle(
+                showCardFrame = true,
+                cardColor = surface,
+                textColorHex = toCssHex(colors.onSurface.toArgb()),
+                linkColorHex = toCssHex(colors.primary.toArgb()),
+                bgCss = toCssHex(surface.toArgb()),
+                webViewBgInt = surface.toArgb(),
+            )
+        }
+        else -> WebViewSurfaceStyle(
+            showCardFrame = false,
+            cardColor = androidx.compose.ui.graphics.Color.Transparent,
+            textColorHex = toCssHex(colors.onSurface.toArgb()),
+            linkColorHex = toCssHex(colors.primary.toArgb()),
+            bgCss = "transparent",
+            webViewBgInt = Color.TRANSPARENT,
+        )
+    }
+}
+
 @Composable
 fun HardenedMailWebView(
     body: MessageBodyContent,
@@ -61,27 +108,9 @@ fun HardenedMailWebView(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val useLightPaperCard = isDarkTheme && body.hasComplexInlineStyling && !forceDarkCanvas
-    val textColorHex = if (useLightPaperCard) {
-        "#1C1B1F"
-    } else {
-        toCssHex(MaterialTheme.colorScheme.onSurface.toArgb())
-    }
-    val linkColorHex = if (useLightPaperCard) {
-        "#1B4F8A"
-    } else {
-        toCssHex(MaterialTheme.colorScheme.primary.toArgb())
-    }
-    val bgCss = if (useLightPaperCard) "#FAFAFA" else "transparent"
+    val style = resolveWebViewSurfaceStyle(isDarkTheme, forceDarkCanvas, body.hasComplexInlineStyling)
 
-    val htmlBytes = remember(
-        body.sanitizedHtml,
-        body.remoteImages,
-        allowRemoteImages,
-        textColorHex,
-        linkColorHex,
-        bgCss,
-    ) {
+    val htmlDocument = remember(body.sanitizedHtml, body.remoteImages, allowRemoteImages, style) {
         val rawSanitized = body.sanitizedHtml.orEmpty()
         val renderedBody = if (allowRemoteImages && body.hasRemoteImages) {
             HtmlSanitizer.enableRemoteImages(rawSanitized, body.remoteImages)
@@ -90,25 +119,25 @@ fun HardenedMailWebView(
         }
         buildHtmlDocument(
             bodyFragment = renderedBody,
-            textColorHex = textColorHex,
-            linkColorHex = linkColorHex,
-            backgroundCss = bgCss,
-        ).toByteArray(Charsets.UTF_8)
+            textColorHex = style.textColorHex,
+            linkColorHex = style.linkColorHex,
+            backgroundCss = style.bgCss,
+        )
     }
 
+    val htmlBytes = remember(htmlDocument) { htmlDocument.toByteArray(Charsets.UTF_8) }
+    val currentLinks by rememberUpdatedState(body.links)
+    val currentRemoteImages by rememberUpdatedState(body.remoteImages)
     val currentAllowRemote by rememberUpdatedState(allowRemoteImages)
     val currentHtmlBytes by rememberUpdatedState(htmlBytes)
     val currentOnLinkTapped by rememberUpdatedState(onLinkTapped)
     val currentCidResolver by rememberUpdatedState(resolveInlineCidFile)
 
-    val webView = remember(context) {
-        createLockedDownWebView(context)
-    }
-
-    val client = remember(body.links, body.remoteImages, remoteImageFetcher) {
+    val webView = remember(context) { HardenedWebViewPool.acquire(context) }
+    val client = remember(webView, remoteImageFetcher) {
         HardenedMailWebViewClient(
-            links = body.links,
-            remoteImages = body.remoteImages,
+            linksProvider = { currentLinks },
+            remoteImagesProvider = { currentRemoteImages },
             htmlBytesProvider = { currentHtmlBytes },
             allowRemoteImages = { currentAllowRemote },
             resolveInlineCidFile = { cid -> currentCidResolver(cid) },
@@ -118,74 +147,38 @@ fun HardenedMailWebView(
     }
 
     DisposableEffect(webView) {
-        onDispose {
-            webView.stopLoading()
-            webView.clearHistory()
-            webView.clearCache(true)
-            webView.destroy()
-        }
+        webView.webViewClient = client
+        onDispose { HardenedWebViewPool.release(webView) }
     }
 
-    LaunchedEffect(webView, client, htmlBytes, forceDarkCanvas, isDarkTheme) {
+    // Keyed on structural String htmlDocument (not ByteArray), preventing duplicate reloads on recomposition.
+    LaunchedEffect(webView, htmlDocument, forceDarkCanvas, isDarkTheme, style.webViewBgInt) {
         webView.webViewClient = client
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(
-                webView.settings,
-                isDarkTheme && forceDarkCanvas,
-            )
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.settings, isDarkTheme && forceDarkCanvas)
         }
-        webView.setBackgroundColor(if (useLightPaperCard) Color.parseColor("#FAFAFA") else Color.TRANSPARENT)
+        webView.setBackgroundColor(style.webViewBgInt)
         webView.loadUrl(VIRTUAL_MESSAGE_URL)
     }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(if (useLightPaperCard) 18.dp else 0.dp),
-        color = if (useLightPaperCard) {
-            androidx.compose.ui.graphics.Color(0xFFFAFAFA)
+        shape = RoundedCornerShape(if (style.showCardFrame) 18.dp else 0.dp),
+        color = style.cardColor,
+        border = if (style.showCardFrame) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
         } else {
-            androidx.compose.ui.graphics.Color.Transparent
+            null
         },
         tonalElevation = 0.dp,
     ) {
-        AndroidView(
-            factory = { webView },
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
-
-private fun createLockedDownWebView(context: android.content.Context): WebView {
-    CookieManager.getInstance().setAcceptCookie(false)
-    return WebView(context).apply {
-        isVerticalScrollBarEnabled = false
-        isHorizontalScrollBarEnabled = false
-        overScrollMode = WebView.OVER_SCROLL_NEVER
-        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
-        settings.apply {
-            javaScriptEnabled = false
-            javaScriptCanOpenWindowsAutomatically = false
-            domStorageEnabled = false
-            databaseEnabled = false
-            allowFileAccess = false
-            allowContentAccess = false
-            setGeolocationEnabled(false)
-            setSupportMultipleWindows(false)
-            mediaPlaybackRequiresUserGesture = true
-            cacheMode = WebSettings.LOAD_NO_CACHE
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            safeBrowsingEnabled = true
-            loadWithOverviewMode = true
-            useWideViewPort = false
-            builtInZoomControls = false
-            displayZoomControls = false
-        }
+        AndroidView(factory = { webView }, modifier = Modifier.fillMaxWidth())
     }
 }
 
 private class HardenedMailWebViewClient(
-    private val links: Map<String, SanitizedLink>,
-    private val remoteImages: Map<String, String>,
+    private val linksProvider: () -> Map<String, SanitizedLink>,
+    private val remoteImagesProvider: () -> Map<String, String>,
     private val htmlBytesProvider: () -> ByteArray,
     private val allowRemoteImages: () -> Boolean,
     private val resolveInlineCidFile: (String) -> File?,
@@ -230,7 +223,7 @@ private class HardenedMailWebViewClient(
             url.path?.startsWith("/link/") == true
         ) {
             val token = url.path.orEmpty().removePrefix("/link/")
-            links[token]?.let(onLinkTapped)
+            linksProvider()[token]?.let(onLinkTapped)
         }
         return true
     }
@@ -251,7 +244,7 @@ private class HardenedMailWebViewClient(
     }
 
     private fun serveProxiedRemoteImage(token: String): WebResourceResponse {
-        val approvedUrl = remoteImages[token] ?: return blockedResponse()
+        val approvedUrl = remoteImagesProvider()[token] ?: return blockedResponse()
         val fetched = remoteImageFetcher.fetchSafeRasterImage(approvedUrl) ?: return blockedResponse()
         return WebResourceResponse(
             fetched.mimeType,
@@ -298,24 +291,24 @@ private fun buildHtmlDocument(
           font-size: 15px;
           line-height: 1.55;
           word-wrap: break-word;
-          overflow-wrap: anywhere;
+          overflow-wrap: break-word;
         }
+        img { max-width: 100%; height: auto; border-radius: 8px; }
+        table { max-width: 100%; border-collapse: collapse; }
+        pre, code { white-space: pre-wrap; word-break: break-word; }
         a { color: $linkColorHex; text-decoration: underline; }
-        img { max-width: 100%; height: auto; border-radius: 6px; }
-        pre, code { white-space: pre-wrap; font-size: 13px; }
         blockquote {
           margin: 8px 0;
           padding-left: 12px;
-          border-left: 3px solid rgba(128, 128, 128, 0.45);
+          border-left: 3px solid $linkColorHex;
           opacity: 0.85;
         }
-        table { max-width: 100% !important; border-collapse: collapse; }
       </style>
     </head>
     <body>$bodyFragment</body>
     </html>
 """.trimIndent()
 
-private fun toCssHex(argb: Int): String = String.format("#%06X", argb and 0xFFFFFF)
+private fun toCssHex(argb: Int): String = String.format("#%06X", 0xFFFFFF and argb)
 
 private const val VIRTUAL_MESSAGE_URL = "https://${SecurityConstants.VIRTUAL_WEBVIEW_HOST}/message.html"

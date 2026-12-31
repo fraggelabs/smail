@@ -2,6 +2,7 @@ package dev.fraggelabs.smail.ui.reader
 
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -62,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontWeight
@@ -91,6 +94,8 @@ import dev.fraggelabs.smail.ui.components.HardenedMailWebView
 import dev.fraggelabs.smail.ui.components.RelativeTimeFormatter
 import dev.fraggelabs.smail.ui.components.SenderMonogramAvatar
 import dev.fraggelabs.smail.ui.theme.LocalIsDarkTheme
+import dev.fraggelabs.smail.ui.theme.LocalThemeBackdropBrush
+import dev.fraggelabs.smail.ui.theme.smailScaffoldContainerColor
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -126,25 +131,13 @@ fun ReaderScreen(
     }
 
     Scaffold(
+        containerColor = smailScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {},
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    if (isDarkTheme && state.detail?.body?.hasComplexInlineStyling == true) {
-                        IconButton(onClick = { viewModel.onIntent(ReaderIntent.ToggleForceDarkCanvas) }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Contrast,
-                                contentDescription = "Toggle dark canvas",
-                            )
-                        }
-                    }
-                },
+            ReaderTopBar(
+                showDarkCanvasToggle = isDarkTheme && state.detail?.body?.hasComplexInlineStyling == true,
+                onBack = onBack,
+                onToggleDarkCanvas = { viewModel.onIntent(ReaderIntent.ToggleForceDarkCanvas) },
             )
         },
     ) { innerPadding ->
@@ -191,6 +184,37 @@ fun ReaderScreen(
             onConfirm = { viewModel.onIntent(ReaderIntent.ConfirmOpenDangerousAttachment) },
         )
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReaderTopBar(
+    showDarkCanvasToggle: Boolean,
+    onBack: () -> Unit,
+    onToggleDarkCanvas: () -> Unit,
+) {
+    TopAppBar(
+        title = {},
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = Color.Transparent,
+            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
+        ),
+        navigationIcon = {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+            }
+        },
+        actions = {
+            if (showDarkCanvasToggle) {
+                IconButton(onClick = onToggleDarkCanvas) {
+                    Icon(
+                        imageVector = Icons.Outlined.Contrast,
+                        contentDescription = "Toggle dark canvas",
+                    )
+                }
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -291,12 +315,31 @@ private fun MessageBodyDisplay(
             )
         }
         body != null && !body.plainText.isNullOrBlank() -> {
-            SelectionContainer {
-                Text(
-                    text = body.plainText,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+            val hasGradientBackdrop = LocalThemeBackdropBrush.current != null
+            if (hasGradientBackdrop) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = body.plainText,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                }
+            } else {
+                SelectionContainer {
+                    Text(
+                        text = body.plainText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
         !state.isLoadingBody -> {
@@ -319,6 +362,7 @@ private fun SenderHeaderCard(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -434,7 +478,8 @@ private fun RemoteImagePrivacyBanner(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.88f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(

@@ -50,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.semantics.Role
@@ -76,6 +78,7 @@ import dev.fraggelabs.smail.domain.model.ThemeAccent
 import dev.fraggelabs.smail.domain.model.ThemeMode
 import dev.fraggelabs.smail.ui.components.TlsSecurityBadge
 import dev.fraggelabs.smail.ui.theme.SmailColorPalettes
+import dev.fraggelabs.smail.ui.theme.smailScaffoldContainerColor
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,10 +101,15 @@ fun SettingsScreen(
     }
 
     Scaffold(
+        containerColor = smailScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("Settings") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Transparent,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
+                ),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
@@ -261,26 +269,47 @@ private fun AccentColorPicker(
     selected: ThemeAccent,
     onSelect: (ThemeAccent) -> Unit,
 ) {
+    val classicAccents = remember { ThemeAccent.entries.filter { !SmailColorPalettes.preview(it).isGradient } }
+    val vibrantAccents = remember { ThemeAccent.entries.filter { SmailColorPalettes.preview(it).isGradient } }
+
     Column(modifier = Modifier.padding(top = 14.dp)) {
         Text(
-            text = "Color theme",
+            text = "Solid palettes",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .preferredFrameRate(FrameRateCategory.High),
-        ) {
-            ThemeAccent.entries.forEach { accent ->
-                AccentSwatchItem(
-                    accent = accent,
-                    selected = accent == selected,
-                    onClick = { onSelect(accent) },
-                )
-            }
+        Spacer(modifier = Modifier.height(8.dp))
+        AccentSwatchRow(accents = classicAccents, selected = selected, onSelect = onSelect)
+
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = "Vibrant & Gradient",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        AccentSwatchRow(accents = vibrantAccents, selected = selected, onSelect = onSelect)
+    }
+}
+
+@Composable
+private fun AccentSwatchRow(
+    accents: List<ThemeAccent>,
+    selected: ThemeAccent,
+    onSelect: (ThemeAccent) -> Unit,
+) {
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .preferredFrameRate(FrameRateCategory.High),
+    ) {
+        accents.forEach { accent ->
+            AccentSwatchItem(
+                accent = accent,
+                selected = accent == selected,
+                onClick = { onSelect(accent) },
+            )
         }
     }
 }
@@ -292,6 +321,13 @@ private fun AccentSwatchItem(
     onClick: () -> Unit,
 ) {
     val preview = remember(accent) { SmailColorPalettes.preview(accent) }
+    val gradientBrush = remember(accent) {
+        if (preview.isGradient) {
+            Brush.verticalGradient(listOf(preview.primary, preview.secondary))
+        } else {
+            null
+        }
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -315,19 +351,27 @@ private fun AccentSwatchItem(
                     .padding(3.dp)
                     .clip(CircleShape),
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
+                if (gradientBrush != null) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .background(preview.primary),
+                            .fillMaxSize()
+                            .background(gradientBrush),
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .background(preview.container),
-                    )
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .background(preview.primary),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .background(preview.secondary),
+                        )
+                    }
                 }
                 if (selected) {
                     Box(
@@ -335,7 +379,7 @@ private fun AccentSwatchItem(
                         modifier = Modifier
                             .size(22.dp)
                             .clip(CircleShape)
-                            .background(preview.primary),
+                            .background(Color.Black.copy(alpha = 0.68f)),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Check,
@@ -573,6 +617,7 @@ private fun SettingsSectionCard(
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {

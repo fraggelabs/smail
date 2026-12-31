@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,10 +50,12 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SplitButtonDefaults
 import androidx.compose.material3.SplitButtonLayout
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,6 +77,8 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.fraggelabs.smail.domain.model.OutgoingAttachmentInput
 import dev.fraggelabs.smail.domain.model.SenderAlias
+import dev.fraggelabs.smail.ui.theme.LocalThemeBackdropBrush
+import dev.fraggelabs.smail.ui.theme.smailScaffoldContainerColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -119,6 +124,7 @@ fun ComposerScreen(
     }
 
     Scaffold(
+        containerColor = smailScaffoldContainerColor(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             ComposerTopBar(
@@ -158,6 +164,10 @@ private fun ComposerTopBar(
 ) {
     TopAppBar(
         title = {},
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = Color.Transparent,
+            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
+        ),
         navigationIcon = {
             IconButton(onClick = onCloseSaveDraft) {
                 Icon(Icons.Outlined.Close, contentDescription = "Close and save draft")
@@ -230,17 +240,43 @@ private fun ComposerFormBody(
     onIntent: (ComposerIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hasGradientBackdrop = LocalThemeBackdropBrush.current != null
+    Column(modifier = modifier.verticalScroll(rememberScrollState())) {
+        if (hasGradientBackdrop) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                ComposerFormFields(state = state, horizontalPadding = 12.dp, onIntent = onIntent)
+            }
+        } else {
+            ComposerFormFields(state = state, horizontalPadding = 16.dp, onIntent = onIntent)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ComposerFormFields(
+    state: ComposerUiState,
+    horizontalPadding: androidx.compose.ui.unit.Dp,
+    onIntent: (ComposerIntent) -> Unit,
+) {
     Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding),
     ) {
         AliasPickerRow(
             selectedAddress = state.selectedFromAddress,
             aliases = state.aliases,
             onSelectAlias = { onIntent(ComposerIntent.SelectAlias(it)) },
         )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             TransparentComposeField(
@@ -257,7 +293,7 @@ private fun ComposerFormBody(
                 )
             }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
         AnimatedVisibility(visible = state.showCcBcc) {
             Column {
@@ -268,7 +304,7 @@ private fun ComposerFormBody(
                     keyboardType = KeyboardType.Email,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 TransparentComposeField(
                     value = state.bccText,
                     onValueChange = { onIntent(ComposerIntent.UpdateBcc(it)) },
@@ -276,7 +312,7 @@ private fun ComposerFormBody(
                     keyboardType = KeyboardType.Email,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             }
         }
 
@@ -287,7 +323,7 @@ private fun ComposerFormBody(
             capitalization = KeyboardCapitalization.Sentences,
             modifier = Modifier.fillMaxWidth(),
         )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
         if (state.attachments.isNotEmpty()) {
             ComposerAttachmentsRow(

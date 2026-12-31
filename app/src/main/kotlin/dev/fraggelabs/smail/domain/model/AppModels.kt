@@ -22,6 +22,11 @@ enum class ThemeAccent {
     INDIGO,
     TERRACOTTA,
     GRAPHITE,
+    SOLAR,
+    NEON,
+    SUNSET,
+    AURORA,
+    HYPER,
 }
 
 enum class MailTlsMode {

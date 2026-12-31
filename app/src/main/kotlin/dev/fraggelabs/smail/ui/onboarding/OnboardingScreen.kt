@@ -36,8 +36,6 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -53,6 +51,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.painterResource
@@ -81,6 +81,7 @@ import dev.fraggelabs.smail.domain.model.AutoconfigProgressStep
 import dev.fraggelabs.smail.domain.model.MailTlsMode
 import dev.fraggelabs.smail.ui.components.DiscoverySourceBadge
 import dev.fraggelabs.smail.ui.components.TlsSecurityBadge
+import dev.fraggelabs.smail.ui.theme.smailScaffoldContainerColor
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,10 +102,15 @@ fun OnboardingScreen(
     }
 
     Scaffold(
+        containerColor = smailScaffoldContainerColor(),
         topBar = {
             if (isAddingAccount || state.step == OnboardingStep.REVIEW_AND_SIGN_IN) {
                 TopAppBar(
                     title = { Text(if (isAddingAccount) "Add account" else "") },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
+                    ),
                     navigationIcon = {
                         IconButton(
                             onClick = {
@@ -403,11 +409,10 @@ private fun ServerSummaryCard(
     state: OnboardingUiState,
     onIntent: (OnboardingIntent) -> Unit,
 ) {
-    ElevatedCard(
+    Surface(
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(20.dp)) {

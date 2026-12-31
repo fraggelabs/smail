@@ -21,10 +21,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,6 +52,7 @@ import dev.fraggelabs.smail.ui.inbox.InboxScreen
 import dev.fraggelabs.smail.ui.onboarding.OnboardingScreen
 import dev.fraggelabs.smail.ui.reader.ReaderScreen
 import dev.fraggelabs.smail.ui.settings.SettingsScreen
+import dev.fraggelabs.smail.ui.theme.LocalThemeBackdropBrush
 import dev.fraggelabs.smail.ui.theme.SmailTheme
 
 @AndroidEntryPoint
@@ -101,10 +103,7 @@ private fun SmailRootNavigation(initialHasAccounts: Boolean) {
     DoubleBackToExitHandler(enabled = backStack.size == 1)
     RequestNotificationsOnInbox(isAtInbox = backStack.lastOrNull() == SmailDestination.Inbox)
 
-    Surface(
-        color = MaterialTheme.colorScheme.background,
-        modifier = Modifier.fillMaxSize(),
-    ) {
+    Box(modifier = rememberRootBackdropModifier()) {
         NavDisplay(
             backStack = backStack,
             modifier = Modifier
@@ -179,6 +178,20 @@ private fun SmailRootNavigation(initialHasAccounts: Boolean) {
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun rememberRootBackdropModifier(): Modifier {
+    val backdropBrush = LocalThemeBackdropBrush.current
+    return if (backdropBrush != null) {
+        Modifier
+            .fillMaxSize()
+            .background(backdropBrush)
+    } else {
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
     }
 }
 

@@ -81,6 +81,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.fraggelabs.smail.BuildConfig
 import dev.fraggelabs.smail.core.security.phishing.LinkRiskReason
+import dev.fraggelabs.smail.core.security.phishing.LinkSafetyAnalyzer
 import dev.fraggelabs.smail.core.security.phishing.SanitizedLink
 import dev.fraggelabs.smail.domain.model.AttachmentItem
 import dev.fraggelabs.smail.domain.model.MessageDetail
@@ -182,6 +183,7 @@ fun ReaderScreen(
     state.pendingDangerousAttachment?.let { (attachment, _) ->
         DangerousAttachmentDialog(
             filename = attachment.filename,
+            mimeType = attachment.mimeType,
             onDismiss = { viewModel.onIntent(ReaderIntent.DismissDangerousAttachment) },
             onConfirm = { viewModel.onIntent(ReaderIntent.ConfirmOpenDangerousAttachment) },
         )
@@ -671,17 +673,19 @@ private fun PhishingLinkConfirmationSheet(
 @Composable
 private fun DangerousAttachmentDialog(
     filename: String,
+    mimeType: String,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val declaredType = mimeType.ifBlank { "unknown" }
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Outlined.WarningAmber, contentDescription = null) },
         title = { Text("Potentially unsafe file") },
         text = {
             Text(
-                "\"$filename\" has an executable or active web file extension. " +
-                    "Only open it if you fully trust the sender.",
+                "\"$filename\" (declared type: $declaredType) has an executable, active-web, " +
+                    "or mismatched file type. Only open it if you fully trust the sender.",
             )
         },
         confirmButton = {
@@ -713,6 +717,7 @@ private fun formatSize(bytes: Long): String = when {
 }
 
 private fun launchExternalUrl(context: android.content.Context, url: String) {
+    if (!LinkSafetyAnalyzer.isAllowedScheme(url)) return
     runCatching {
         val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

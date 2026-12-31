@@ -8,7 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import dev.fraggelabs.smail.domain.model.AppSettings
 import dev.fraggelabs.smail.domain.model.SyncInterval
 import dev.fraggelabs.smail.domain.model.ThemeMode
-import dev.fraggelabs.smail.sync.SyncScheduler
+import dev.fraggelabs.smail.sync.SyncScheduleController
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -18,7 +18,7 @@ import javax.inject.Singleton
 @Singleton
 class SettingsRepository @Inject constructor(
     private val preferencesDataStore: DataStore<Preferences>,
-    private val syncScheduler: SyncScheduler,
+    private val syncScheduler: SyncScheduleController,
 ) {
     val settings: Flow<AppSettings> = preferencesDataStore.data.map { prefs ->
         AppSettings(

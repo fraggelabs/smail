@@ -7,17 +7,20 @@ import dev.fraggelabs.smail.core.mail.ParsedMessageBody
 import dev.fraggelabs.smail.core.mail.RemoteEnvelope
 import dev.fraggelabs.smail.core.security.files.AttachmentFilenameSanitizer
 import dev.fraggelabs.smail.core.security.html.HtmlSanitizer
+import dev.fraggelabs.smail.core.security.html.RasterImageSniffer
 import jakarta.mail.Address
 import jakarta.mail.Flags
 import jakarta.mail.Message
 import jakarta.mail.Multipart
 import jakarta.mail.Part
+import jakarta.mail.internet.ContentType
 import jakarta.mail.internet.InternetAddress
 import jakarta.mail.internet.MimeMessage
 import jakarta.mail.internet.MimeUtility
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.charset.Charset
 import java.util.Locale
 
 /**
@@ -33,7 +36,7 @@ import java.util.Locale
 object MimeParser {
 
     private const val MAX_MIME_DEPTH = 16
-    private const val MAX_TEXT_BYTES = 2 * 1024 * 1024
+    internal const val MAX_TEXT_BYTES = 2 * 1024 * 1024
     private const val MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024
     private const val SNIPPET_MAX_CHARS = 180
 
@@ -164,7 +167,7 @@ object MimeParser {
         val isInline = disposition == Part.INLINE || (!contentId.isNullOrEmpty() && disposition != Part.ATTACHMENT)
 
         when {
-            isInlineRasterImage(isInline, contentId, mimeType) -> collectInlineImage(part, contentId!!, mimeType, state)
+            isInlineRasterImage(isInline, contentId, mimeType) -> collectInlineImage(part, contentId!!, state)
             isAttachmentPart(part) -> collectAttachment(part, contentId, mimeType, isInline, state)
             else -> collectTextPart(part, mimeType, state)
         }
@@ -182,9 +185,10 @@ object MimeParser {
         return mimeType.startsWith("image/") && mimeType != "image/svg+xml"
     }
 
-    private fun collectInlineImage(part: Part, contentId: String, mimeType: String, state: MimeWalkState) {
+    private fun collectInlineImage(part: Part, contentId: String, state: MimeWalkState) {
         val bytes = readBoundedBytes(part.inputStream, MAX_INLINE_IMAGE_BYTES.toLong()) ?: return
-        state.inlineParts[contentId] = ParsedInlinePart(contentId, mimeType, bytes)
+        val verifiedMime = RasterImageSniffer.sniffMimeType(bytes) ?: return
+        state.inlineParts[contentId] = ParsedInlinePart(contentId, verifiedMime, bytes)
     }
 
     private fun collectAttachment(
@@ -211,17 +215,17 @@ object MimeParser {
         if (remaining <= 0) return
         when (mimeType) {
             "text/plain" -> {
-                val text = readPartText(part, remaining)
+                val (text, bytesRead) = readPartTextBounded(part, remaining)
                 if (text.isNotEmpty()) {
                     state.plainParts += text
-                    state.accumulatedTextBytes += text.length
+                    state.accumulatedTextBytes += bytesRead
                 }
             }
             "text/html" -> {
-                val html = readPartText(part, remaining)
+                val (html, bytesRead) = readPartTextBounded(part, remaining)
                 if (html.isNotEmpty()) {
                     state.htmlParts += html
-                    state.accumulatedTextBytes += html.length
+                    state.accumulatedTextBytes += bytesRead
                 }
             }
         }
@@ -301,16 +305,42 @@ object MimeParser {
     private fun decodeHeaderText(raw: String): String =
         runCatching { MimeUtility.decodeText(raw) }.getOrDefault(raw).trim()
 
-    private fun readPartText(part: Part, maxChars: Int): String {
-        val content = runCatching { part.content }.getOrNull()
-        val raw = when (content) {
-            is String -> content
-            else -> runCatching {
-                readBoundedBytes(part.inputStream, maxChars.toLong())?.toString(Charsets.UTF_8).orEmpty()
-            }.getOrDefault("")
-        }
-        return if (raw.length > maxChars) raw.take(maxChars) else raw
+    internal fun readPartTextBounded(part: Part, maxBytes: Int): Pair<String, Int> {
+        if (maxBytes <= 0) return "" to 0
+        val bytes = runCatching {
+            readUpToBytes(part.inputStream, maxBytes)
+        }.getOrDefault(ByteArray(0))
+        if (bytes.isEmpty()) return "" to 0
+        val charset = resolvePartCharset(part.contentType)
+        val decoded = String(bytes, charset)
+        return decoded to bytes.size
     }
+
+    private fun resolvePartCharset(rawContentType: String?): Charset {
+        if (rawContentType.isNullOrBlank()) return Charsets.UTF_8
+        val declared = runCatching {
+            ContentType(rawContentType).getParameter("charset")?.trim()
+        }.getOrNull()
+        if (declared.isNullOrBlank()) return Charsets.UTF_8
+        return runCatching {
+            Charset.forName(MimeUtility.javaCharset(declared))
+        }.getOrDefault(Charsets.UTF_8)
+    }
+
+    private fun readUpToBytes(stream: InputStream, limit: Int): ByteArray =
+        stream.use { input ->
+            val out = ByteArrayOutputStream(minOf(limit, 8192))
+            val buf = ByteArray(8192)
+            var remaining = limit
+            while (remaining > 0) {
+                val toRead = minOf(buf.size, remaining)
+                val read = input.read(buf, 0, toRead)
+                if (read == -1) break
+                out.write(buf, 0, read)
+                remaining -= read
+            }
+            out.toByteArray()
+        }
 
     private fun readBoundedBytes(stream: InputStream, limit: Long): ByteArray? =
         stream.use { input ->

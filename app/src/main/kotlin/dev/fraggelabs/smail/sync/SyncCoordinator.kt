@@ -181,6 +181,9 @@ class SyncCoordinator @Inject constructor(
         } else {
             action.state
         }
+        if (nextState == PendingActionEntity.STATE_FAILED_PERMANENT) {
+            action.rawMimeCachePath?.let(::File)?.takeIf { it.exists() }?.delete()
+        }
         pendingActionDao.updateState(
             id = action.id,
             state = nextState,
@@ -331,8 +334,13 @@ class SyncCoordinator @Inject constructor(
             )
         }
         if (merged.isNotEmpty()) {
+            val activeIds = merged.map { it.id }
             folderDao.upsertFolders(merged)
-            folderDao.pruneRemovedFolders(account.id, merged.map { it.id })
+            val removedFolderIds = folderDao.getRemovedFolderIds(account.id, activeIds)
+            removedFolderIds.forEach { folderId ->
+                messageDao.clearFolderMessagesWithFts(folderId)
+            }
+            folderDao.pruneRemovedFolders(account.id, activeIds)
         }
         return merged
     }
@@ -368,7 +376,7 @@ class SyncCoordinator @Inject constructor(
         )
 
         if (snapshot.uidValidityChanged) {
-            messageDao.clearFolderMessages(folder.id)
+            messageDao.clearFolderMessagesWithFts(folder.id)
         }
 
         val newEntities = snapshot.newEnvelopes.map { env -> toMessageEntity(account.id, folder.id, env) }
@@ -417,10 +425,10 @@ class SyncCoordinator @Inject constructor(
             val localUids = messageDao.getUidsInFolder(folderId)
             val expunged = localUids.filter { it >= minWindowUid && it !in activeServerUids }
             if (expunged.isNotEmpty()) {
-                messageDao.deleteByUids(folderId, expunged)
+                messageDao.deleteByUidsWithFts(folderId, expunged)
             }
         } else if (totalCount == 0) {
-            messageDao.clearFolderMessages(folderId)
+            messageDao.clearFolderMessagesWithFts(folderId)
         }
     }
 

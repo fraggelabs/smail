@@ -14,6 +14,13 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
+interface SyncScheduleController {
+    fun applyPeriodicSchedule(interval: SyncInterval, wifiOnly: Boolean)
+    fun cancelPeriodicSchedule()
+    fun enqueueImmediateSync(accountId: String? = null)
+    fun enqueueOutboxFlush()
+}
+
 /**
  * Strictly schedule-based background sync coordinator built exclusively on WorkManager.
  *
@@ -22,9 +29,9 @@ import javax.inject.Singleton
 @Singleton
 class SyncScheduler @Inject constructor(
     private val workManager: WorkManager,
-) {
+) : SyncScheduleController {
 
-    fun applyPeriodicSchedule(interval: SyncInterval, wifiOnly: Boolean) {
+    override fun applyPeriodicSchedule(interval: SyncInterval, wifiOnly: Boolean) {
         val minutes = interval.minutes
         if (minutes == null) {
             cancelPeriodicSchedule()
@@ -52,11 +59,11 @@ class SyncScheduler @Inject constructor(
         )
     }
 
-    fun cancelPeriodicSchedule() {
+    override fun cancelPeriodicSchedule() {
         workManager.cancelUniqueWork(UNIQUE_PERIODIC_SYNC_WORK)
     }
 
-    fun enqueueImmediateSync(accountId: String? = null) {
+    override fun enqueueImmediateSync(accountId: String?) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
@@ -78,7 +85,7 @@ class SyncScheduler @Inject constructor(
         )
     }
 
-    fun enqueueOutboxFlush() {
+    override fun enqueueOutboxFlush() {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()

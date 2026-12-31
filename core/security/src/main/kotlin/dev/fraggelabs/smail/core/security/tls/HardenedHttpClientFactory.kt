@@ -1,6 +1,7 @@
 package dev.fraggelabs.smail.core.security.tls
 
 import okhttp3.ConnectionSpec
+import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -31,10 +32,12 @@ object HardenedHttpClientFactory {
 
     fun create(
         trustManager: X509TrustManager = StrictTlsSocketFactory.systemDefaultTrustManager(),
+        dns: Dns = Dns.SYSTEM,
     ): OkHttpClient {
         val socketFactory = StrictTlsSocketFactory.create(trustManager)
         return OkHttpClient.Builder()
             .sslSocketFactory(socketFactory, trustManager)
+            .dns(dns)
             .connectionSpecs(listOf(strictConnectionSpec))
             .followRedirects(false)
             .followSslRedirects(false)

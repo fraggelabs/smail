@@ -56,6 +56,9 @@ class StrictTlsSocketFactory(
                 "Neither TLSv1.3 nor TLSv1.2 is supported by the SSL provider."
             }
             socket.enabledProtocols = enabled
+            socket.sslParameters = socket.sslParameters.apply {
+                endpointIdentificationAlgorithm = "HTTPS"
+            }
         }
         return socket
     }

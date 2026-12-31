@@ -7,6 +7,8 @@ import dev.fraggelabs.smail.core.mail.OutgoingAttachment
 import dev.fraggelabs.smail.core.mail.OutgoingMailDraft
 import dev.fraggelabs.smail.core.mail.imap.ImapFolderMapper
 import dev.fraggelabs.smail.core.mail.smtp.MimeMessageBuilder
+import jakarta.mail.Part
+import jakarta.mail.internet.MimeBodyPart
 import jakarta.mail.internet.MimeMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +16,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.nio.charset.Charset
 
 class MimeAndThreadingTest {
 
@@ -136,7 +140,85 @@ class MimeAndThreadingTest {
         assertTrue(sanitized.hasRemoteImages)
         assertEquals(setOf("logo1@example.org"), sanitized.inlineCidReferences)
         assertTrue(body.inlineParts.containsKey("logo1@example.org"))
+        assertEquals("image/png", body.inlineParts["logo1@example.org"]?.mimeType)
         assertEquals(1, sanitized.links.size)
         assertTrue(sanitized.links.values.first().requiresWarning)
+    }
+
+    @Test
+    fun `mime parser rejects spoofed inline cid image and sniffs concrete raster mime type`() {
+        val rawMime = """
+            From: Sender <news@example.org>
+            To: alice@custom.org
+            Subject: Inline test
+            MIME-Version: 1.0
+            Content-Type: multipart/related; boundary="rel-bound"
+
+            --rel-bound
+            Content-Type: text/html; charset=UTF-8
+
+            <html><body><img src="cid:fake@example.org"><img src="cid:real@example.org"></body></html>
+            --rel-bound
+            Content-Type: image/png
+            Content-ID: <fake@example.org>
+            Content-Disposition: inline
+
+            <svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>
+            --rel-bound
+            Content-Type: image/jpeg
+            Content-ID: <real@example.org>
+            Content-Disposition: inline
+            Content-Transfer-Encoding: base64
+
+            iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=
+            --rel-bound--
+        """.trimIndent()
+
+        val session = MailSessionFactory().createOfflineSession()
+        val msg = MimeMessage(session, ByteArrayInputStream(rawMime.toByteArray(Charsets.UTF_8)))
+        val body = MimeParser.parseBody(msg)
+
+        // Spoofed SVG disguised as image/png is dropped completely
+        assertFalse(body.inlineParts.containsKey("fake@example.org"))
+        // Real PNG mislabeled as image/jpeg is stored with verified concrete image/png MIME
+        assertEquals("image/png", body.inlineParts["real@example.org"]?.mimeType)
+    }
+
+    @Test
+    fun `mime parser reads text parts via bounded stream without calling part content and respects charset`() {
+        val latin1 = Charset.forName("ISO-8859-1")
+        val prefix = "Hälsningar från smail! ".toByteArray(latin1)
+        val totalStreamBytes = 100_000
+        var bytesConsumed = 0
+
+        val countingStream = object : InputStream() {
+            override fun read(): Int {
+                if (bytesConsumed >= totalStreamBytes) return -1
+                val b = prefix[bytesConsumed % prefix.size].toInt() and 0xFF
+                bytesConsumed++
+                return b
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (bytesConsumed >= totalStreamBytes) return -1
+                val toCopy = minOf(len, totalStreamBytes - bytesConsumed)
+                for (i in 0 until toCopy) {
+                    b[off + i] = prefix[(bytesConsumed + i) % prefix.size]
+                }
+                bytesConsumed += toCopy
+                return toCopy
+            }
+        }
+
+        val fakePart: Part = object : MimeBodyPart() {
+            override fun getContentType(): String = "text/plain; charset=ISO-8859-1"
+            override fun getContent(): Any = throw AssertionError("Must not call part.content for bounded text read")
+            override fun getInputStream(): InputStream = countingStream
+        }
+
+        val (decoded, readCount) = MimeParser.readPartTextBounded(fakePart, maxBytes = 128)
+        assertEquals(128, readCount)
+        assertEquals(128, bytesConsumed)
+        assertTrue(decoded.startsWith("Hälsningar från smail!"))
     }
 }

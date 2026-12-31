@@ -1,6 +1,8 @@
 package dev.fraggelabs.smail.data
 
 import dev.fraggelabs.smail.core.database.dao.AccountDao
+import dev.fraggelabs.smail.core.database.dao.MessageDao
+import dev.fraggelabs.smail.core.database.dao.PendingActionDao
 import dev.fraggelabs.smail.core.database.entity.AccountEntity
 import dev.fraggelabs.smail.core.database.entity.AliasEntity
 import dev.fraggelabs.smail.core.mail.ImapServerConfig
@@ -24,9 +26,11 @@ import dev.fraggelabs.smail.domain.model.AutoconfigProgressStep
 import dev.fraggelabs.smail.domain.model.DiscoveredServerPreview
 import dev.fraggelabs.smail.domain.model.SenderAlias
 import dev.fraggelabs.smail.domain.model.VaultHealthState
-import dev.fraggelabs.smail.sync.SyncScheduler
+import dev.fraggelabs.smail.sync.SyncScheduleController
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -34,12 +38,15 @@ import javax.inject.Singleton
 @Singleton
 class AccountRepository @Inject constructor(
     private val accountDao: AccountDao,
+    private val messageDao: MessageDao,
+    private val pendingActionDao: PendingActionDao,
     private val credentialVault: CredentialVault,
     private val autoconfigResolver: AutoconfigResolver,
     private val imapClient: ImapClient,
     private val smtpClient: SmtpClient,
     private val settingsRepository: SettingsRepository,
-    private val syncScheduler: SyncScheduler,
+    private val syncScheduler: SyncScheduleController,
+    private val localStorageCleaner: AccountLocalStorageCleaner,
 ) {
 
     val accounts: Flow<List<Account>> = accountDao.observeAllAccounts()
@@ -181,9 +188,27 @@ class AccountRepository @Inject constructor(
     }
 
     suspend fun deleteAccount(accountId: String) {
+        val messageIds = messageDao.getMessageIdsForAccount(accountId)
+        val attachmentPaths = messageDao.getAttachmentCachePathsForAccount(accountId)
+        val outboxPaths = pendingActionDao.getOutboxMimePathsForAccount(accountId)
+
+        // SQLite FTS4 virtual tables do not support FK ON DELETE CASCADE; clear explicitly.
+        messageDao.clearFtsForAccount(accountId)
         accountDao.deleteAccount(accountId)
         runCatching { credentialVault.removeCredentials(accountId) }
-        if (accountDao.getAllAccounts().isEmpty()) {
+
+        val remainingAccounts = accountDao.getAllAccounts()
+        withContext(Dispatchers.IO) {
+            localStorageCleaner.cleanAccountFiles(
+                messageIds = messageIds,
+                attachmentCachePaths = attachmentPaths,
+                outboxMimePaths = outboxPaths,
+            )
+            if (remainingAccounts.isEmpty()) {
+                localStorageCleaner.wipeAllMailCaches()
+            }
+        }
+        if (remainingAccounts.isEmpty()) {
             syncScheduler.cancelPeriodicSchedule()
         }
     }

@@ -219,7 +219,11 @@ class ReaderViewModel @Inject constructor(
                 _effects.send(ReaderEffect.ShowSnackbar("Unable to download ${attachment.filename}"))
                 return@launch
             }
-            if (AttachmentFilenameSanitizer.isPotentiallyDangerousExtension(attachment.filename)) {
+            if (AttachmentFilenameSanitizer.isPotentiallyDangerousAttachment(
+                    filename = attachment.filename,
+                    mimeType = attachment.mimeType,
+                )
+            ) {
                 _state.update { it.copy(pendingDangerousAttachment = attachment to file) }
             } else {
                 _effects.send(ReaderEffect.OpenAttachmentFile(file, attachment.mimeType))

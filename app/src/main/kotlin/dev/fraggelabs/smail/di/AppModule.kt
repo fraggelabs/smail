@@ -19,8 +19,11 @@ import dev.fraggelabs.smail.core.mail.smtp.SmtpClient
 import dev.fraggelabs.smail.core.security.crypto.CredentialVault
 import dev.fraggelabs.smail.core.security.files.SafeTempFileManager
 import dev.fraggelabs.smail.core.security.html.SafeRemoteImageFetcher
+import dev.fraggelabs.smail.data.AccountLocalStorageCleaner
 import dev.fraggelabs.smail.sync.SyncNotificationManager
 import dev.fraggelabs.smail.sync.SyncNotifier
+import dev.fraggelabs.smail.sync.SyncScheduleController
+import dev.fraggelabs.smail.sync.SyncScheduler
 import javax.inject.Singleton
 
 @Module
@@ -55,6 +58,15 @@ object AppCoreModule {
 
     @Provides
     @Singleton
+    fun provideAccountLocalStorageCleaner(
+        @ApplicationContext context: Context,
+    ): AccountLocalStorageCleaner = AccountLocalStorageCleaner(
+        cacheDir = context.cacheDir,
+        filesDir = context.filesDir,
+    )
+
+    @Provides
+    @Singleton
     fun provideSafeRemoteImageFetcher(): SafeRemoteImageFetcher = SafeRemoteImageFetcher()
 
     @Provides
@@ -83,4 +95,8 @@ abstract class SyncBindingsModule {
     @Binds
     @Singleton
     abstract fun bindSyncNotifier(impl: SyncNotificationManager): SyncNotifier
+
+    @Binds
+    @Singleton
+    abstract fun bindSyncScheduleController(impl: SyncScheduler): SyncScheduleController
 }

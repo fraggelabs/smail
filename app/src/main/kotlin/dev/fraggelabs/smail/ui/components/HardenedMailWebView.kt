@@ -27,6 +27,7 @@ import androidx.webkit.WebViewClientCompat
 import androidx.webkit.WebViewFeature
 import dev.fraggelabs.smail.core.security.SecurityConstants
 import dev.fraggelabs.smail.core.security.html.HtmlSanitizer
+import dev.fraggelabs.smail.core.security.html.RasterImageSniffer
 import dev.fraggelabs.smail.core.security.html.SafeRemoteImageFetcher
 import dev.fraggelabs.smail.core.security.phishing.SanitizedLink
 import dev.fraggelabs.smail.domain.model.MessageBodyContent
@@ -238,8 +239,9 @@ private class HardenedMailWebViewClient(
         val cid = runCatching { URLDecoder.decode(encodedCid, StandardCharsets.UTF_8.name()) }
             .getOrNull() ?: return blockedResponse()
         val file = resolveInlineCidFile(cid) ?: return blockedResponse()
+        val verifiedMime = RasterImageSniffer.sniffFromFile(file) ?: return blockedResponse()
         return WebResourceResponse(
-            "image/*",
+            verifiedMime,
             null,
             200,
             "OK",

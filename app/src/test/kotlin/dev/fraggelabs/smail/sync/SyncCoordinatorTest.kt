@@ -238,6 +238,137 @@ class SyncCoordinatorTest {
         assertTrue(accountDao.getAccountById("acct-1")!!.needsReauth)
     }
 
+    @Test
+    fun `folder pruning clears FTS rows and permanent outbox failure deletes temporary eml file`() = runTest {
+        val accountDao = InMemoryAccountDao()
+        val folderDao = InMemoryFolderDao()
+        val messageDao = InMemoryMessageDao()
+        val pendingDao = InMemoryPendingActionDao()
+        val vault = CredentialVault(
+            storageFileProvider = { File(tempFolder.root, "vault_prune.enc") },
+            aeadProvider = FakeAeadProvider(),
+            ioDispatcher = Dispatchers.IO,
+        )
+
+        accountDao.upsertAccount(
+            AccountEntity(
+                id = "acct-prune",
+                emailAddress = "alice@example.org",
+                displayName = "Alice",
+                imapHost = "localhost",
+                imapPort = greenMail.imaps.port,
+                imapTlsMode = MailTlsMode.IMPLICIT_TLS.name,
+                imapUsername = "alice@example.org",
+                smtpHost = "localhost",
+                smtpPort = 1,
+                smtpTlsMode = MailTlsMode.IMPLICIT_TLS.name,
+                smtpUsername = "alice@example.org",
+                createdAtEpochMs = 1L,
+            ),
+        )
+        vault.saveCredentials("acct-prune", AccountCredentials("alice@example.org", "secret-pass"))
+        seedStaleInboxMessage(folderDao, messageDao, "acct-prune")
+        assertEquals(1, messageDao.allFtsEntries().size)
+
+        val failedOutgoing = MimeMessageBuilder.build(
+            OutgoingMailDraft(
+                from = MailAddress("alice@example.org", "Alice"),
+                to = listOf(MailAddress("bob@example.org")),
+                subject = "Fail",
+                plainTextBody = "Body",
+            ),
+        )
+        val failedEml = File(tempFolder.root, "failed_outbox.eml").apply {
+            writeBytes(failedOutgoing.rawMimeBytes)
+        }
+        pendingDao.insert(
+            PendingActionEntity(
+                accountId = "acct-prune",
+                actionType = PendingActionEntity.ACTION_SEND_MESSAGE,
+                state = PendingActionEntity.STATE_QUEUED,
+                generatedMessageIdHeader = failedOutgoing.messageIdHeader,
+                rawMimeCachePath = failedEml.absolutePath,
+                retryCount = 4,
+                createdAtEpochMs = 1L,
+                updatedAtEpochMs = 1L,
+            ),
+        )
+
+        val coordinator = SyncCoordinator(
+            accountDao = accountDao,
+            folderDao = folderDao,
+            messageDao = messageDao,
+            pendingActionDao = pendingDao,
+            credentialVault = vault,
+            imapClient = ImapClient(sessionFactory = sessionFactory, ioDispatcher = Dispatchers.IO),
+            smtpClient = SmtpClient(sessionFactory = sessionFactory, ioDispatcher = Dispatchers.IO),
+            syncNotifier = SyncNotifier {},
+            tempFileManager = SafeTempFileManager(tempFolder.root),
+        )
+
+        coordinator.syncAccounts(targetAccountId = "acct-prune", isScheduledSync = false)
+
+        assertTrue(messageDao.allMessages().isEmpty())
+        assertTrue("FTS4 rows must be pruned with folder messages", messageDao.allFtsEntries().isEmpty())
+        assertTrue("Failed outbox .eml must be deleted on permanent failure", !failedEml.exists())
+        assertTrue(pendingDao.getActionablePendingActions().isEmpty())
+    }
+
+    private suspend fun seedStaleInboxMessage(
+        folderDao: InMemoryFolderDao,
+        messageDao: InMemoryMessageDao,
+        accountId: String,
+    ) {
+        val inboxId = "$accountId:INBOX"
+        folderDao.upsertFolder(
+            FolderEntity(
+                id = inboxId,
+                accountId = accountId,
+                fullName = "INBOX",
+                displayName = "Inbox",
+                role = "INBOX",
+                delimiter = "/",
+                uidValidity = 1L,
+                highestModSeq = 1L,
+                highestSyncedUid = 10L,
+                unreadCount = 1,
+                totalCount = 1,
+            ),
+        )
+        val staleMsg = MessageEntity(
+            id = "$inboxId:99",
+            accountId = accountId,
+            folderId = inboxId,
+            uid = 99L,
+            threadKey = "thread-stale-99",
+            subject = "Stale message",
+            fromName = "Bob",
+            fromAddress = "bob@example.org",
+            snippet = "Should vanish from FTS",
+            sentAtEpochMs = 1L,
+            receivedAtEpochMs = 1L,
+            sizeBytes = 10L,
+            isRead = false,
+            isFlagged = false,
+            isDraft = false,
+            hasAttachments = false,
+            isBodyFetched = false,
+        )
+        messageDao.upsertMessagesWithFts(
+            listOf(staleMsg),
+            listOf(
+                MessageFtsEntity(
+                    messageId = staleMsg.id,
+                    accountId = accountId,
+                    subject = staleMsg.subject,
+                    fromDisplay = "Bob",
+                    recipients = "alice@example.org",
+                    bodyText = staleMsg.snippet,
+                ),
+            ),
+        )
+    }
+
     private class FakeAeadProvider : TinkAeadProvider {
         private var current: Aead = newAead()
         override fun getOrCreateAead(): Aead = current
@@ -363,6 +494,9 @@ class SyncCoordinatorTest {
             }
         }
 
+        override suspend fun getRemovedFolderIds(accountId: String, activeFolderIds: List<String>): List<String> =
+            folders.values.filter { it.accountId == accountId && it.id !in activeFolderIds }.map { it.id }
+
         override suspend fun pruneRemovedFolders(accountId: String, activeFolderIds: List<String>) {
             folders.entries.removeIf { it.value.accountId == accountId && it.key !in activeFolderIds }
         }
@@ -372,8 +506,10 @@ class SyncCoordinatorTest {
         private val messages = linkedMapOf<String, MessageEntity>()
         private val bodies = linkedMapOf<String, MessageBodyEntity>()
         private val attachments = linkedMapOf<String, AttachmentEntity>()
+        private val ftsEntries = linkedMapOf<String, MessageFtsEntity>()
 
         fun allMessages(): List<MessageEntity> = messages.values.toList()
+        fun allFtsEntries(): List<MessageFtsEntity> = ftsEntries.values.toList()
         override fun observeMessagesInFolder(folderId: String): Flow<List<MessageEntity>> =
             flowOf(messages.values.filter { it.folderId == folderId })
 
@@ -389,6 +525,20 @@ class SyncCoordinatorTest {
 
         override suspend fun getAttachments(messageId: String): List<AttachmentEntity> =
             attachments.values.filter { it.messageId == messageId }
+
+        override suspend fun getMessageIdsForAccount(accountId: String): List<String> =
+            messages.values.filter { it.accountId == accountId }.map { it.id }
+
+        override suspend fun getMessageIdsInFolder(folderId: String): List<String> =
+            messages.values.filter { it.folderId == folderId }.map { it.id }
+
+        override suspend fun getMessageIdsByUids(folderId: String, uids: List<Long>): List<String> =
+            messages.values.filter { it.folderId == folderId && it.uid in uids }.map { it.id }
+
+        override suspend fun getAttachmentCachePathsForAccount(accountId: String): List<String> {
+            val msgIds = getMessageIdsForAccount(accountId).toSet()
+            return attachments.values.filter { it.messageId in msgIds }.mapNotNull { it.localCachePath }
+        }
 
         override suspend fun getUidsInFolder(folderId: String): List<Long> =
             messages.values.filter { it.folderId == folderId }.map { it.uid }
@@ -442,9 +592,22 @@ class SyncCoordinatorTest {
             messages.entries.removeIf { it.value.folderId == folderId }
         }
 
-        override suspend fun insertFtsEntries(entries: List<MessageFtsEntity>) = Unit
-        override suspend fun deleteFtsByMessageId(messageId: String) = Unit
-        override suspend fun clearFtsForAccount(accountId: String) = Unit
+        override suspend fun insertFtsEntries(entries: List<MessageFtsEntity>) {
+            entries.forEach { ftsEntries[it.messageId] = it }
+        }
+
+        override suspend fun deleteFtsByMessageId(messageId: String) {
+            ftsEntries.remove(messageId)
+        }
+
+        override suspend fun deleteFtsByMessageIds(messageIds: List<String>) {
+            messageIds.forEach { ftsEntries.remove(it) }
+        }
+
+        override suspend fun clearFtsForAccount(accountId: String) {
+            ftsEntries.entries.removeIf { it.value.accountId == accountId }
+        }
+
         override suspend fun searchMessages(accountId: String, ftsQuery: String, limit: Int): List<MessageEntity> =
             emptyList()
     }
@@ -459,6 +622,9 @@ class SyncCoordinatorTest {
             actions.values.filter {
                 it.accountId == accountId && it.state != PendingActionEntity.STATE_FAILED_PERMANENT
             }
+
+        override suspend fun getOutboxMimePathsForAccount(accountId: String): List<String> =
+            actions.values.filter { it.accountId == accountId }.mapNotNull { it.rawMimeCachePath }
 
         override suspend fun insert(action: PendingActionEntity): Long {
             val id = nextId++

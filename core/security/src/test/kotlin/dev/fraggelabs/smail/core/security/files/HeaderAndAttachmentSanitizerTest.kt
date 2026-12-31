@@ -67,4 +67,62 @@ class HeaderAndAttachmentSanitizerTest {
         assertEquals("attachments", file.parentFile?.name)
         assertTrue(file.name.endsWith("_secret.pdf"))
     }
+
+    @Test
+    fun `detects MIME-type spoofing and dangerous MIME types even on benign filenames`() {
+        // APK or HTML disguised as invoice.pdf MUST be flagged
+        assertTrue(
+            AttachmentFilenameSanitizer.isPotentiallyDangerousMimeType(
+                "application/vnd.android.package-archive",
+            ),
+        )
+        assertTrue(
+            AttachmentFilenameSanitizer.isPotentiallyDangerousAttachment(
+                filename = "invoice.pdf",
+                mimeType = "application/vnd.android.package-archive",
+            ),
+        )
+        assertTrue(
+            AttachmentFilenameSanitizer.isPotentiallyDangerousAttachment(
+                filename = "invoice.pdf",
+                mimeType = "text/html; charset=utf-8",
+            ),
+        )
+        assertTrue(
+            AttachmentFilenameSanitizer.isPotentiallyDangerousAttachment(
+                filename = "photo.png",
+                mimeType = "image/svg+xml",
+            ),
+        )
+        assertTrue(
+            AttachmentFilenameSanitizer.isPotentiallyDangerousAttachment(
+                filename = "readme.txt",
+                mimeType = "application/x-sh",
+            ),
+        )
+        // Extension-vs-MIME mismatch on common safe extension (e.g. .pdf declared as zip)
+        assertTrue(
+            AttachmentFilenameSanitizer.hasMimeExtensionConflict("invoice.pdf", "application/zip"),
+        )
+        assertTrue(
+            AttachmentFilenameSanitizer.isPotentiallyDangerousAttachment("invoice.pdf", "application/zip"),
+        )
+        // Dangerous MIME on unknown extension
+        assertTrue(
+            AttachmentFilenameSanitizer.isPotentiallyDangerousAttachment(
+                filename = "payload.bin",
+                mimeType = "application/vnd.android.package-archive",
+            ),
+        )
+        // Legitimate safe pairs remain unobstructed
+        assertFalse(
+            AttachmentFilenameSanitizer.isPotentiallyDangerousAttachment("invoice.pdf", "application/pdf"),
+        )
+        assertFalse(
+            AttachmentFilenameSanitizer.isPotentiallyDangerousAttachment("invoice.pdf", "application/octet-stream"),
+        )
+        assertFalse(
+            AttachmentFilenameSanitizer.isPotentiallyDangerousAttachment("photo.jpg", "image/jpeg"),
+        )
+    }
 }

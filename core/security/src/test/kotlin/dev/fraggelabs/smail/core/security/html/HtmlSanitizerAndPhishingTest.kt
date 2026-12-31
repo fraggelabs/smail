@@ -124,4 +124,30 @@ class HtmlSanitizerAndPhishingTest {
         val decoded = Json.decodeFromString(SanitizedHtmlResult.serializer(), encoded)
         assertEquals(result, decoded)
     }
+
+    @Test
+    fun `flags phishing display-text URLs containing at-sign while skipping bare email addresses`() {
+        val html = """
+            <p><a href="https://evil.example/steal">https://bank.com/login?email=user@example.com</a></p>
+            <p><a href="https://evil.example/phish">bank.com/verify?u=alice@example.org</a></p>
+            <p><a href="https://evil.example/phish">https://alice@bank.com/login</a></p>
+            <p><a href="https://crm.example.net/contact">user@example.com</a></p>
+            <p><a href="https://helpdesk.other.net/ticket">Contact support@example.org</a></p>
+            <p><a href="https://bank.com/auth">https://bank.com/login?email=user@example.com</a></p>
+        """.trimIndent()
+
+        val result = HtmlSanitizer.sanitize(html)
+
+        // URLs in display text with '@' in query/userinfo pointing to a different domain MUST trigger mismatch
+        assertTrue(LinkRiskReason.DISPLAY_TEXT_DOMAIN_MISMATCH in result.links["link-0"]!!.riskReasons)
+        assertTrue(LinkRiskReason.DISPLAY_TEXT_DOMAIN_MISMATCH in result.links["link-1"]!!.riskReasons)
+        assertTrue(LinkRiskReason.DISPLAY_TEXT_DOMAIN_MISMATCH in result.links["link-2"]!!.riskReasons)
+
+        // Bare email address or prose containing an email address must NOT trigger false positive mismatch
+        assertFalse(LinkRiskReason.DISPLAY_TEXT_DOMAIN_MISMATCH in result.links["link-3"]!!.riskReasons)
+        assertFalse(LinkRiskReason.DISPLAY_TEXT_DOMAIN_MISMATCH in result.links["link-4"]!!.riskReasons)
+
+        // Same registrable domain with '@' in query string must NOT trigger mismatch
+        assertFalse(LinkRiskReason.DISPLAY_TEXT_DOMAIN_MISMATCH in result.links["link-5"]!!.riskReasons)
+    }
 }

@@ -97,6 +97,9 @@ interface FolderDao {
         syncedAtMs: Long,
     )
 
+    @Query("SELECT id FROM folders WHERE account_id = :accountId AND id NOT IN (:activeFolderIds)")
+    suspend fun getRemovedFolderIds(accountId: String, activeFolderIds: List<String>): List<String>
+
     @Query("DELETE FROM folders WHERE account_id = :accountId AND id NOT IN (:activeFolderIds)")
     suspend fun pruneRemovedFolders(accountId: String, activeFolderIds: List<String>)
 }
@@ -132,6 +135,22 @@ interface MessageDao {
 
     @Query("SELECT * FROM attachments WHERE message_id = :messageId ORDER BY part_index ASC")
     suspend fun getAttachments(messageId: String): List<AttachmentEntity>
+
+    @Query("SELECT id FROM messages WHERE account_id = :accountId")
+    suspend fun getMessageIdsForAccount(accountId: String): List<String>
+
+    @Query("SELECT id FROM messages WHERE folder_id = :folderId")
+    suspend fun getMessageIdsInFolder(folderId: String): List<String>
+
+    @Query("SELECT id FROM messages WHERE folder_id = :folderId AND uid IN (:uids)")
+    suspend fun getMessageIdsByUids(folderId: String, uids: List<Long>): List<String>
+
+    @Query(
+        "SELECT a.local_cache_path FROM attachments a " +
+            "INNER JOIN messages m ON a.message_id = m.id " +
+            "WHERE m.account_id = :accountId AND a.local_cache_path IS NOT NULL",
+    )
+    suspend fun getAttachmentCachePathsForAccount(accountId: String): List<String>
 
     @Query("SELECT uid FROM messages WHERE folder_id = :folderId")
     suspend fun getUidsInFolder(folderId: String): List<Long>
@@ -179,8 +198,34 @@ interface MessageDao {
     @Query("DELETE FROM message_fts WHERE message_id = :messageId")
     suspend fun deleteFtsByMessageId(messageId: String)
 
+    @Query("DELETE FROM message_fts WHERE message_id IN (:messageIds)")
+    suspend fun deleteFtsByMessageIds(messageIds: List<String>)
+
     @Query("DELETE FROM message_fts WHERE account_id = :accountId")
     suspend fun clearFtsForAccount(accountId: String)
+
+    @Transaction
+    suspend fun deleteByUidsWithFts(folderId: String, uids: List<Long>) {
+        if (uids.isEmpty()) return
+        val messageIds = uids.chunked(SQLITE_BIND_CHUNK_SIZE).flatMap { chunk ->
+            getMessageIdsByUids(folderId, chunk)
+        }
+        uids.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+            deleteByUids(folderId, chunk)
+        }
+        messageIds.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+            deleteFtsByMessageIds(chunk)
+        }
+    }
+
+    @Transaction
+    suspend fun clearFolderMessagesWithFts(folderId: String) {
+        val messageIds = getMessageIdsInFolder(folderId)
+        clearFolderMessages(folderId)
+        messageIds.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+            deleteFtsByMessageIds(chunk)
+        }
+    }
 
     @Query(
         "SELECT m.* FROM messages m " +
@@ -216,6 +261,10 @@ interface MessageDao {
         ftsEntries.forEach { deleteFtsByMessageId(it.messageId) }
         insertFtsEntries(ftsEntries)
     }
+
+    companion object {
+        private const val SQLITE_BIND_CHUNK_SIZE = 500
+    }
 }
 
 @Dao
@@ -228,6 +277,12 @@ interface PendingActionDao {
             "ORDER BY created_at_epoch_ms ASC",
     )
     suspend fun getActionableForAccount(accountId: String): List<PendingActionEntity>
+
+    @Query(
+        "SELECT raw_mime_cache_path FROM pending_actions " +
+            "WHERE account_id = :accountId AND raw_mime_cache_path IS NOT NULL",
+    )
+    suspend fun getOutboxMimePathsForAccount(accountId: String): List<String>
 
     @Insert
     suspend fun insert(action: PendingActionEntity): Long

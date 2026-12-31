@@ -40,8 +40,13 @@ object LinkSafetyAnalyzer {
 
     // Matches URLs or bare domain-like display texts (e.g. "https://bank.com/login" or "paypal.com/verify")
     private val DOMAIN_IN_TEXT_REGEX = Regex(
-        pattern = "(?:https?://)?([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+)(?:[:/\\?#]|$)",
+        pattern = """(?:https?://(?:[^\s/@]+@)?)?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?:[:/?#]|$)""",
         option = RegexOption.IGNORE_CASE,
+    )
+
+    // Matches bare email addresses such as "user@example.com" (no scheme/path)
+    private val BARE_EMAIL_REGEX = Regex(
+        pattern = """^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$""",
     )
 
     fun isAllowedScheme(href: String): Boolean {
@@ -150,10 +155,22 @@ object LinkSafetyAnalyzer {
     }
 
     private fun extractDisplayedDomain(visibleText: String): String? {
-        if (visibleText.isBlank() || visibleText.contains('@')) return null
-        val match = DOMAIN_IN_TEXT_REGEX.find(visibleText) ?: return null
+        if (visibleText.isBlank() || BARE_EMAIL_REGEX.matches(visibleText)) return null
+        return DOMAIN_IN_TEXT_REGEX.findAll(visibleText)
+            .mapNotNull { match -> extractCandidateDomain(visibleText, match) }
+            .firstOrNull()
+    }
+
+    private fun extractCandidateDomain(visibleText: String, match: MatchResult): String? {
+        val matchStart = match.range.first
+        val hasExplicitScheme = match.value.startsWith("http://", ignoreCase = true) ||
+            match.value.startsWith("https://", ignoreCase = true)
+        // Skip bare email-address domains embedded in prose (e.g. "Contact support@example.com"),
+        // while still inspecting URLs containing '@' in query strings, paths, or userinfo.
+        if (!hasExplicitScheme && matchStart > 0 && visibleText[matchStart - 1] == '@') {
+            return null
+        }
         val candidate = match.groupValues[1].lowercase(Locale.ROOT)
-        // Ignore version numbers like "2.0" or decimal numbers
         val tld = candidate.substringAfterLast('.')
         if (tld.length < 2 || !tld.all { it.isLetter() }) return null
         return runCatching { IDN.toASCII(candidate).lowercase(Locale.ROOT) }.getOrDefault(candidate)

@@ -32,6 +32,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.GeneralSecurityException
+import java.security.KeyStore
 
 /**
  * Thrown when Android Keystore keys have been invalidated or Tink AEAD authentication fails.
@@ -107,10 +108,28 @@ class AndroidKeystoreAeadProvider(
                 .edit()
                 .clear()
                 .commit()
+            deleteMasterKeyAliasBestEffort()
+        }
+    }
+
+    private fun deleteMasterKeyAliasBestEffort() {
+        runCatching {
+            val alias = masterKeyUri.removePrefix(ANDROID_KEYSTORE_URI_PREFIX)
+            if (alias.isNotBlank()) {
+                val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE_PROVIDER).apply { load(null) }
+                if (keyStore.containsAlias(alias)) {
+                    keyStore.deleteEntry(alias)
+                }
+            }
+        }.onFailure { err ->
+            SmailLogger.w(TAG, "Unable to delete AndroidKeyStore master key alias during reset", err)
         }
     }
 
     companion object {
+        private const val TAG = "AndroidKeystoreAead"
+        private const val ANDROID_KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val ANDROID_KEYSTORE_URI_PREFIX = "android-keystore://"
         const val DEFAULT_PREF_FILE: String = "smail_tink_keyset_prefs"
         const val DEFAULT_KEYSET_NAME: String = "smail_credentials_keyset_v1"
         const val DEFAULT_MASTER_KEY_URI: String = "android-keystore://smail_master_key_v1"

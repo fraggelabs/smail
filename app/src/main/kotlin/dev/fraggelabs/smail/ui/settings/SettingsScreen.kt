@@ -48,7 +48,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -168,7 +170,9 @@ private fun SyncSettingsCard(
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
             verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .preferredFrameRate(FrameRateCategory.High),
         ) {
             intervals.forEachIndexed { idx, interval ->
                 ToggleButton(
@@ -205,7 +209,9 @@ private fun AppearanceSettingsCard(
         val modes = ThemeMode.entries
         Row(
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .preferredFrameRate(FrameRateCategory.High),
         ) {
             modes.forEachIndexed { idx, mode ->
                 ToggleButton(

@@ -2,6 +2,11 @@ package dev.fraggelabs.smail.ui.onboarding
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,6 +14,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,8 +61,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -114,11 +123,13 @@ fun OnboardingScreen(
     ) { innerPadding ->
         AnimatedContent(
             targetState = state.step,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
             label = "onboarding_step",
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .imePadding(),
+                .consumeWindowInsets(innerPadding)
+                .preferredFrameRate(FrameRateCategory.High),
         ) { step ->
             when (step) {
                 OnboardingStep.EMAIL_ENTRY -> EmailEntryStep(state, viewModel::onIntent)
@@ -138,7 +149,7 @@ private fun OnboardingBrandHeader() {
     ) {
         Surface(
             shape = RoundedCornerShape(26.dp),
-            shadowElevation = 6.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
             modifier = Modifier.size(96.dp),
         ) {
             Image(
@@ -165,6 +176,52 @@ private fun OnboardingBrandHeader() {
     }
 }
 
+@Composable
+private fun SmoothLabeledField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    enabled: Boolean,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val labelColor by animateColorAsState(
+        targetValue = if (isFocused) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        label = "field_label_color",
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .preferredFrameRate(FrameRateCategory.High),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = labelColor,
+            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+        )
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = { Text(placeholder) },
+            singleLine = true,
+            enabled = enabled,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { isFocused = it.isFocused },
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun EmailEntryStep(
@@ -174,6 +231,7 @@ private fun EmailEntryStep(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 32.dp),
         verticalArrangement = Arrangement.Center,
@@ -181,31 +239,26 @@ private fun EmailEntryStep(
         OnboardingBrandHeader()
         Spacer(modifier = Modifier.height(32.dp))
 
-        OutlinedTextField(
+        SmoothLabeledField(
+            label = "Email address",
             value = state.email,
             onValueChange = { onIntent(OnboardingIntent.UpdateEmail(it)) },
-            label = { Text("Email address") },
-            placeholder = { Text("you@yourdomain.com") },
-            singleLine = true,
+            placeholder = "you@yourdomain.com",
             enabled = !state.isDiscovering,
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Email,
                 imeAction = ImeAction.Next,
             ),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth(),
         )
         Spacer(modifier = Modifier.height(14.dp))
-        OutlinedTextField(
+        SmoothLabeledField(
+            label = "Display name (optional)",
             value = state.displayName,
             onValueChange = { onIntent(OnboardingIntent.UpdateDisplayName(it)) },
-            label = { Text("Display name (optional)") },
-            singleLine = true,
+            placeholder = "Alex Lindqvist",
             enabled = !state.isDiscovering,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onIntent(OnboardingIntent.StartDiscovery) }),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth(),
         )
 
         AnimatedVisibility(visible = state.isDiscovering) {
@@ -262,6 +315,7 @@ private fun ReviewAndSignInStep(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 16.dp),
     ) {
@@ -550,6 +604,7 @@ private fun AliasesOptionalStep(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 32.dp),
         verticalArrangement = Arrangement.Center,
@@ -573,24 +628,21 @@ private fun AliasesOptionalStep(
         )
         Spacer(modifier = Modifier.height(20.dp))
 
-        OutlinedTextField(
+        SmoothLabeledField(
+            label = "Alias email (optional)",
             value = state.aliasEmailInput,
             onValueChange = { onIntent(OnboardingIntent.UpdateAliasEmail(it)) },
-            label = { Text("Alias email (optional)") },
-            placeholder = { Text("billing@yourdomain.com") },
-            singleLine = true,
+            placeholder = "billing@yourdomain.com",
+            enabled = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(modifier = Modifier.height(10.dp))
-        OutlinedTextField(
+        Spacer(modifier = Modifier.height(12.dp))
+        SmoothLabeledField(
+            label = "Alias display name (optional)",
             value = state.aliasNameInput,
             onValueChange = { onIntent(OnboardingIntent.UpdateAliasName(it)) },
-            label = { Text("Alias display name (optional)") },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth(),
+            placeholder = "Billing",
+            enabled = true,
         )
         Spacer(modifier = Modifier.height(12.dp))
         FilledTonalButton(

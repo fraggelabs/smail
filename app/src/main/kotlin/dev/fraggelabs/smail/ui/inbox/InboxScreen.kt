@@ -3,7 +3,6 @@ package dev.fraggelabs.smail.ui.inbox
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,10 +74,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +93,7 @@ import dev.fraggelabs.smail.domain.model.MessageSummary
 import dev.fraggelabs.smail.ui.components.EmptyStateView
 import dev.fraggelabs.smail.ui.components.RelativeTimeFormatter
 import dev.fraggelabs.smail.ui.components.SenderMonogramAvatar
+import dev.fraggelabs.smail.ui.theme.LocalIsDarkTheme
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -215,18 +218,22 @@ private fun InboxBodyContent(
                 },
             )
         } else {
+            val isDarkTheme = LocalIsDarkTheme.current
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(bottom = 96.dp, top = 4.dp),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .preferredFrameRate(FrameRateCategory.High),
             ) {
                 items(displayedMessages, key = { it.id }) { message ->
                     SwipeableMessageRow(
                         message = message,
-                        isDarkTheme = isSystemInDarkTheme(),
+                        isDarkTheme = isDarkTheme,
                         onClick = { onOpenMessage(message.id) },
                         onToggleRead = { onIntent(InboxIntent.ToggleRead(message)) },
                         onArchiveOrDelete = { onIntent(InboxIntent.ArchiveOrDelete(message)) },
+                        modifier = Modifier.animateItem(),
                     )
                 }
             }
@@ -315,6 +322,7 @@ private fun SwipeableMessageRow(
     onClick: () -> Unit,
     onToggleRead: () -> Unit,
     onArchiveOrDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val dismissState = rememberSwipeToDismissBoxState()
 
@@ -334,6 +342,7 @@ private fun SwipeableMessageRow(
 
     SwipeToDismissBox(
         state = dismissState,
+        modifier = modifier,
         backgroundContent = {
             val direction = dismissState.dismissDirection
             val bgColor by animateColorAsState(
@@ -352,7 +361,7 @@ private fun SwipeableMessageRow(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(bgColor)
+                    .drawBehind { drawRect(bgColor) }
                     .padding(horizontal = 24.dp),
                 contentAlignment = alignment,
             ) {
@@ -475,8 +484,11 @@ private fun MessageSenderHeader(message: MessageSummary, isUnread: Boolean) {
             modifier = Modifier.weight(1f),
         )
         Spacer(modifier = Modifier.width(8.dp))
+        val formattedTime = remember(message.receivedAtEpochMs) {
+            RelativeTimeFormatter.format(message.receivedAtEpochMs)
+        }
         Text(
-            text = RelativeTimeFormatter.format(message.receivedAtEpochMs),
+            text = formattedTime,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
             ),
@@ -536,8 +548,12 @@ private fun FolderDrawerContent(
 
         HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
 
-        val standardFolders = state.folders.filter { it.role != MailFolderRole.CUSTOM }
-        val customFolders = state.folders.filter { it.role == MailFolderRole.CUSTOM }
+        val standardFolders = remember(state.folders) {
+            state.folders.filter { it.role != MailFolderRole.CUSTOM }
+        }
+        val customFolders = remember(state.folders) {
+            state.folders.filter { it.role == MailFolderRole.CUSTOM }
+        }
 
         LazyColumn(modifier = Modifier.weight(1f)) {
             items(standardFolders, key = { it.id }) { folder ->

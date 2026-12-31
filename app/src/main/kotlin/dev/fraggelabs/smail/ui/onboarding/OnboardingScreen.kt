@@ -2,6 +2,7 @@ package dev.fraggelabs.smail.ui.onboarding
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -41,6 +42,7 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,13 +56,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.fraggelabs.smail.R
 import dev.fraggelabs.smail.domain.model.AutoconfigProgressStep
 import dev.fraggelabs.smail.domain.model.MailTlsMode
 import dev.fraggelabs.smail.ui.components.DiscoverySourceBadge
@@ -125,6 +131,42 @@ fun OnboardingScreen(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+private fun OnboardingBrandHeader() {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            shadowElevation = 6.dp,
+            modifier = Modifier.size(96.dp),
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.smail_logo),
+                contentDescription = "smail logo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+        Text(
+            text = "smail",
+            style = MaterialTheme.typography.displayMediumEmphasized,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Standard IMAP & SMTP for custom domains. Private, scheduled, uncluttered.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
 private fun EmailEntryStep(
     state: OnboardingUiState,
     onIntent: (OnboardingIntent) -> Unit,
@@ -136,17 +178,7 @@ private fun EmailEntryStep(
             .padding(horizontal = 24.dp, vertical = 32.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            text = "smail",
-            style = MaterialTheme.typography.displayMediumEmphasized,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Standard IMAP & SMTP for custom domains. Encrypted, scheduled, uncluttered.",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        OnboardingBrandHeader()
         Spacer(modifier = Modifier.height(32.dp))
 
         OutlinedTextField(

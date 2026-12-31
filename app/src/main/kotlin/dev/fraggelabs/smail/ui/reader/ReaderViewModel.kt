@@ -9,6 +9,7 @@ import dev.fraggelabs.smail.core.security.phishing.SanitizedLink
 import dev.fraggelabs.smail.data.MailRepository
 import dev.fraggelabs.smail.data.SettingsRepository
 import dev.fraggelabs.smail.domain.model.AttachmentItem
+import dev.fraggelabs.smail.domain.model.MailFolder
 import dev.fraggelabs.smail.domain.model.MessageDetail
 import dev.fraggelabs.smail.domain.model.MessageSummary
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -29,12 +30,14 @@ import javax.inject.Inject
 data class ReaderUiState(
     val activeMessageId: String = "",
     val detail: MessageDetail? = null,
+    val folders: List<MailFolder> = emptyList(),
     val threadMessages: List<MessageSummary> = emptyList(),
     val isLoadingBody: Boolean = false,
     val allowRemoteImages: Boolean = false,
     val confirmSuspiciousLinks: Boolean = true,
     val forceDarkCanvas: Boolean = false,
     val showRecipientsExpanded: Boolean = false,
+    val showMoveFolderSheet: Boolean = false,
     val pendingLinkConfirmation: SanitizedLink? = null,
     val pendingDangerousAttachment: Pair<AttachmentItem, File>? = null,
     val downloadingAttachmentId: String? = null,
@@ -46,13 +49,16 @@ sealed interface ReaderIntent {
     data object LoadRemoteImages : ReaderIntent
     data object ToggleForceDarkCanvas : ReaderIntent
     data object ToggleRecipients : ReaderIntent
+    data object ToggleStar : ReaderIntent
+    data object OpenMoveFolderSheet : ReaderIntent
+    data object DismissMoveFolderSheet : ReaderIntent
+    data class MoveToFolder(val targetFolder: MailFolder) : ReaderIntent
     data class LinkTapped(val link: SanitizedLink) : ReaderIntent
     data object DismissLinkWarning : ReaderIntent
     data object ConfirmOpenSuspiciousLink : ReaderIntent
     data class AttachmentTapped(val attachment: AttachmentItem) : ReaderIntent
     data object DismissDangerousAttachment : ReaderIntent
     data object ConfirmOpenDangerousAttachment : ReaderIntent
-    data object ArchiveMessage : ReaderIntent
     data object DeleteMessage : ReaderIntent
     data object MarkUnreadAndExit : ReaderIntent
 }
@@ -92,8 +98,12 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun onIntent(intent: ReaderIntent) {
+        if (handleUiToggleIntent(intent)) return
+        handleActionIntent(intent)
+    }
+
+    private fun handleUiToggleIntent(intent: ReaderIntent): Boolean {
         when (intent) {
-            is ReaderIntent.LoadMessage -> selectMessage(intent.messageId)
             ReaderIntent.LoadRemoteImages -> _state.update { it.copy(allowRemoteImages = true) }
             ReaderIntent.ToggleForceDarkCanvas -> _state.update {
                 it.copy(forceDarkCanvas = !it.forceDarkCanvas)
@@ -101,17 +111,29 @@ class ReaderViewModel @Inject constructor(
             ReaderIntent.ToggleRecipients -> _state.update {
                 it.copy(showRecipientsExpanded = !it.showRecipientsExpanded)
             }
-            is ReaderIntent.LinkTapped -> handleLinkTap(intent.link)
+            ReaderIntent.OpenMoveFolderSheet -> _state.update { it.copy(showMoveFolderSheet = true) }
+            ReaderIntent.DismissMoveFolderSheet -> _state.update { it.copy(showMoveFolderSheet = false) }
             ReaderIntent.DismissLinkWarning -> _state.update { it.copy(pendingLinkConfirmation = null) }
-            ReaderIntent.ConfirmOpenSuspiciousLink -> confirmSuspiciousLink()
-            is ReaderIntent.AttachmentTapped -> downloadAndInspectAttachment(intent.attachment)
             ReaderIntent.DismissDangerousAttachment -> _state.update {
                 it.copy(pendingDangerousAttachment = null)
             }
+            else -> return false
+        }
+        return true
+    }
+
+    private fun handleActionIntent(intent: ReaderIntent) {
+        when (intent) {
+            is ReaderIntent.LoadMessage -> selectMessage(intent.messageId)
+            ReaderIntent.ToggleStar -> toggleStar()
+            is ReaderIntent.MoveToFolder -> moveActiveMessage(intent.targetFolder)
+            is ReaderIntent.LinkTapped -> handleLinkTap(intent.link)
+            ReaderIntent.ConfirmOpenSuspiciousLink -> confirmSuspiciousLink()
+            is ReaderIntent.AttachmentTapped -> downloadAndInspectAttachment(intent.attachment)
             ReaderIntent.ConfirmOpenDangerousAttachment -> confirmOpenDangerousAttachment()
-            ReaderIntent.ArchiveMessage -> archiveActiveMessage()
             ReaderIntent.DeleteMessage -> deleteActiveMessage()
             ReaderIntent.MarkUnreadAndExit -> markUnreadAndExit()
+            else -> Unit
         }
     }
 
@@ -143,6 +165,17 @@ class ReaderViewModel @Inject constructor(
 
             launch {
                 detailFlow
+                    .map { detail -> detail?.accountId }
+                    .distinctUntilChanged()
+                    .flatMapLatest { accountId ->
+                        if (accountId == null) flowOf(emptyList()) else mailRepository.observeFolders(accountId)
+                    }.collect { folders ->
+                        _state.update { it.copy(folders = folders) }
+                    }
+            }
+
+            launch {
+                detailFlow
                     .map { detail -> detail?.let { it.accountId to it.threadKey } }
                     .distinctUntilChanged()
                     .flatMapLatest { key ->
@@ -166,6 +199,7 @@ class ReaderViewModel @Inject constructor(
                 activeMessageId = messageId,
                 allowRemoteImages = !defaultBlockRemoteImages,
                 forceDarkCanvas = false,
+                showMoveFolderSheet = false,
                 pendingLinkConfirmation = null,
                 pendingDangerousAttachment = null,
                 errorMessage = null,
@@ -187,6 +221,25 @@ class ReaderViewModel @Inject constructor(
             _state.update { it.copy(isLoadingBody = false) }
             if (loaded && _state.value.detail?.isRead == false) {
                 mailRepository.setReadStatus(messageId, isRead = true)
+            }
+        }
+    }
+
+    private fun toggleStar() {
+        val detail = _state.value.detail ?: return
+        viewModelScope.launch {
+            mailRepository.setStarredStatus(detail.id, !detail.isFlagged)
+        }
+    }
+
+    private fun moveActiveMessage(targetFolder: MailFolder) {
+        val messageId = _state.value.activeMessageId.ifBlank { return }
+        _state.update { it.copy(showMoveFolderSheet = false) }
+        viewModelScope.launch {
+            val moved = mailRepository.moveMessageToFolder(messageId, targetFolder.id)
+            if (moved) {
+                _effects.send(ReaderEffect.ShowSnackbar("Moved to ${targetFolder.displayName}"))
+                _effects.send(ReaderEffect.NavigateBack)
             }
         }
     }
@@ -240,15 +293,6 @@ class ReaderViewModel @Inject constructor(
         _state.update { it.copy(pendingDangerousAttachment = null) }
         viewModelScope.launch {
             _effects.send(ReaderEffect.OpenAttachmentFile(file, attachment.mimeType))
-        }
-    }
-
-    private fun archiveActiveMessage() {
-        val messageId = _state.value.activeMessageId.ifBlank { return }
-        viewModelScope.launch {
-            val archived = mailRepository.archiveMessage(messageId)
-            _effects.send(ReaderEffect.ShowSnackbar(if (archived) "Archived" else "Already archived"))
-            _effects.send(ReaderEffect.NavigateBack)
         }
     }
 

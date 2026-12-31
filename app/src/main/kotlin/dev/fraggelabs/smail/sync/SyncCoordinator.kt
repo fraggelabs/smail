@@ -215,8 +215,12 @@ class SyncCoordinator @Inject constructor(
                 replayFlagChange(action, imapConfig, seen = true)
             PendingActionEntity.ACTION_MARK_UNREAD ->
                 replayFlagChange(action, imapConfig, seen = false)
+            PendingActionEntity.ACTION_STAR ->
+                replayFlagChange(action, imapConfig, flagged = true)
+            PendingActionEntity.ACTION_UNSTAR ->
+                replayFlagChange(action, imapConfig, flagged = false)
             PendingActionEntity.ACTION_MOVE_FOLDER ->
-                replayMove(action, imapConfig)
+                replayMove(account, action, imapConfig)
             PendingActionEntity.ACTION_DELETE ->
                 replayDelete(action, imapConfig)
             PendingActionEntity.ACTION_SAVE_DRAFT ->
@@ -229,18 +233,28 @@ class SyncCoordinator @Inject constructor(
     private suspend fun replayFlagChange(
         action: PendingActionEntity,
         imapConfig: ImapServerConfig,
-        seen: Boolean,
+        seen: Boolean? = null,
+        flagged: Boolean? = null,
     ) {
         val msg = action.messageId?.let { messageDao.getMessageById(it) } ?: return
         val folder = folderDao.getFolderById(msg.folderId) ?: return
-        imapClient.setFlags(imapConfig, folder.fullName, listOf(msg.uid), seen = seen)
+        imapClient.setFlags(imapConfig, folder.fullName, listOf(msg.uid), seen = seen, flagged = flagged)
     }
 
-    private suspend fun replayMove(action: PendingActionEntity, imapConfig: ImapServerConfig) {
+    private suspend fun replayMove(
+        account: AccountEntity,
+        action: PendingActionEntity,
+        imapConfig: ImapServerConfig,
+    ) {
         val sourceFolder = action.folderId?.let { folderDao.getFolderById(it) } ?: return
         val targetFolder = action.targetFolderId?.let { folderDao.getFolderById(it) } ?: return
         val uid = action.payloadJson.toLongOrNull() ?: return
         imapClient.moveMessages(imapConfig, sourceFolder.fullName, targetFolder.fullName, listOf(uid))
+        runCatching {
+            imapClient.withSession(imapConfig) { session ->
+                syncSingleFolder(account, session, targetFolder)
+            }
+        }
     }
 
     private suspend fun replayDelete(action: PendingActionEntity, imapConfig: ImapServerConfig) {
@@ -377,6 +391,7 @@ class SyncCoordinator @Inject constructor(
             MailFolderRole.DRAFTS.name,
             MailFolderRole.ARCHIVE.name,
             MailFolderRole.TRASH.name,
+            MailFolderRole.CUSTOM.name,
         )
         val toSync = folders.filter { it.role in targetRoles }
         return toSync.flatMap { folder -> syncSingleFolder(account, session, folder) }

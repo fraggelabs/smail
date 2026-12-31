@@ -295,6 +295,8 @@ class AccountCleanupTest {
         fun hasFtsForAccount(accountId: String): Boolean = fts.any { it.accountId == accountId }
 
         override fun observeMessagesInFolder(folderId: String): Flow<List<MessageEntity>> = flowOf(emptyList())
+        override fun observeStarredMessages(accountId: String): Flow<List<MessageEntity>> = flowOf(emptyList())
+        override fun observeStarredCount(accountId: String): Flow<Int> = flowOf(0)
         override fun observeThreadMessages(accountId: String, threadKey: String): Flow<List<MessageEntity>> =
             flowOf(emptyList())
 
@@ -336,6 +338,7 @@ class AccountCleanupTest {
         override suspend fun markBodyFetched(messageId: String) = Unit
         override suspend fun markBodyFetchedWithSnippet(messageId: String, snippet: String) = Unit
         override suspend fun setReadStatus(messageId: String, isRead: Boolean) = Unit
+        override suspend fun setFlaggedStatus(messageId: String, isFlagged: Boolean) = Unit
         override suspend fun updateFlagsByUid(folderId: String, uid: Long, isRead: Boolean, isFlagged: Boolean) = Unit
         override suspend fun deleteMessage(messageId: String) {
             messages.remove(messageId)
@@ -359,8 +362,12 @@ class AccountCleanupTest {
             fts.removeIf { it.accountId == accountId }
         }
 
-        override suspend fun searchMessages(accountId: String, ftsQuery: String, limit: Int): List<MessageEntity> =
-            emptyList()
+        override suspend fun searchMessages(
+            accountId: String,
+            ftsQuery: String,
+            likePattern: String,
+            limit: Int,
+        ): List<MessageEntity> = emptyList()
     }
 
     private class FakePendingDao : PendingActionDao {

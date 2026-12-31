@@ -7,6 +7,7 @@ import dev.fraggelabs.smail.core.database.dao.FolderDao
 import dev.fraggelabs.smail.core.database.dao.MessageDao
 import dev.fraggelabs.smail.core.database.dao.PendingActionDao
 import dev.fraggelabs.smail.core.database.entity.AttachmentEntity
+import dev.fraggelabs.smail.core.database.entity.FolderEntity
 import dev.fraggelabs.smail.core.database.entity.MessageBodyEntity
 import dev.fraggelabs.smail.core.database.entity.MessageFtsEntity
 import dev.fraggelabs.smail.core.database.entity.PendingActionEntity
@@ -19,6 +20,7 @@ import dev.fraggelabs.smail.core.security.SecurityConstants
 import dev.fraggelabs.smail.core.security.crypto.CredentialVault
 import dev.fraggelabs.smail.core.security.files.SafeTempFileManager
 import dev.fraggelabs.smail.data.DomainMappers.toDomain
+import dev.fraggelabs.smail.data.DomainMappers.toDomainRole
 import dev.fraggelabs.smail.data.DomainMappers.toImapConfig
 import dev.fraggelabs.smail.data.DomainMappers.toSummary
 import dev.fraggelabs.smail.domain.model.ComposeDraftInput
@@ -79,6 +81,12 @@ class MailRepository @Inject constructor(
     fun observeMessages(folderId: String): Flow<List<MessageSummary>> =
         messageDao.observeMessagesInFolder(folderId).map { list -> list.map { it.toSummary() } }
 
+    fun observeStarredMessages(accountId: String): Flow<List<MessageSummary>> =
+        messageDao.observeStarredMessages(accountId).map { list -> list.map { it.toSummary() } }
+
+    fun observeStarredCount(accountId: String): Flow<Int> =
+        messageDao.observeStarredCount(accountId)
+
     fun observeThread(accountId: String, threadKey: String): Flow<List<MessageSummary>> =
         messageDao.observeThreadMessages(accountId, threadKey).map { list -> list.map { it.toSummary() } }
 
@@ -92,7 +100,26 @@ class MailRepository @Inject constructor(
 
     suspend fun searchOffline(accountId: String, rawQuery: String): List<MessageSummary> {
         val safeFtsQuery = FtsQuerySanitizer.toSafeMatchQuery(rawQuery) ?: return emptyList()
-        return messageDao.searchMessages(accountId, safeFtsQuery).map { it.toSummary() }
+        val likePattern = FtsQuerySanitizer.toLikePattern(rawQuery)
+        return messageDao.searchMessages(accountId, safeFtsQuery, likePattern).map { it.toSummary() }
+    }
+
+    suspend fun createFolder(accountId: String, rawName: String): MailFolder {
+        val account = accountDao.getAccountById(accountId) ?: error("Account not found.")
+        val creds = credentialVault.getCredentials(account.id) ?: error("Credentials unavailable.")
+        val remote = imapClient.createFolder(account.toImapConfig(creds), rawName)
+        val folderId = "${account.id}:${remote.fullName}"
+        val entity = FolderEntity(
+            id = folderId,
+            accountId = account.id,
+            fullName = remote.fullName,
+            displayName = remote.displayName,
+            role = remote.role.toDomainRole().name,
+            delimiter = remote.delimiter,
+            lastSyncedAtEpochMs = System.currentTimeMillis(),
+        )
+        folderDao.upsertFolder(entity)
+        return entity.toDomain()
     }
 
     suspend fun isMessageBodyCached(messageId: String): Boolean {
@@ -296,11 +323,32 @@ class MailRepository @Inject constructor(
         syncScheduler.enqueueOutboxFlush()
     }
 
-    suspend fun archiveMessage(messageId: String): Boolean {
+    suspend fun setStarredStatus(messageId: String, isStarred: Boolean) {
+        val message = messageDao.getMessageById(messageId) ?: return
+        messageDao.setFlaggedStatus(messageId, isStarred)
+        val now = System.currentTimeMillis()
+        pendingActionDao.insert(
+            PendingActionEntity(
+                accountId = message.accountId,
+                actionType = if (isStarred) {
+                    PendingActionEntity.ACTION_STAR
+                } else {
+                    PendingActionEntity.ACTION_UNSTAR
+                },
+                folderId = message.folderId,
+                messageId = message.id,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now,
+            ),
+        )
+        syncScheduler.enqueueOutboxFlush()
+    }
+
+    suspend fun moveMessageToFolder(messageId: String, targetFolderId: String): Boolean {
         val message = messageDao.getMessageById(messageId) ?: return false
-        val archiveFolder = folderDao.getFolderByRole(message.accountId, MailFolderRole.ARCHIVE.name) ?: return false
-        if (archiveFolder.id == message.folderId) return false
-        moveMessageOptimistic(message.accountId, message.id, message.folderId, archiveFolder.id)
+        if (message.folderId == targetFolderId) return false
+        val targetFolder = folderDao.getFolderById(targetFolderId) ?: return false
+        moveMessageOptimistic(message.accountId, message.id, message.folderId, targetFolder.id)
         return true
     }
 

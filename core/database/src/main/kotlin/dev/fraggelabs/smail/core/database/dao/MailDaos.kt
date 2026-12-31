@@ -113,6 +113,15 @@ interface MessageDao {
     fun observeMessagesInFolder(folderId: String): Flow<List<MessageEntity>>
 
     @Query(
+        "SELECT * FROM messages WHERE account_id = :accountId AND is_flagged = 1 " +
+            "ORDER BY received_at_epoch_ms DESC, uid DESC",
+    )
+    fun observeStarredMessages(accountId: String): Flow<List<MessageEntity>>
+
+    @Query("SELECT COUNT(*) FROM messages WHERE account_id = :accountId AND is_flagged = 1")
+    fun observeStarredCount(accountId: String): Flow<Int>
+
+    @Query(
         "SELECT * FROM messages WHERE account_id = :accountId AND thread_key = :threadKey " +
             "ORDER BY received_at_epoch_ms ASC, uid ASC",
     )
@@ -188,6 +197,9 @@ interface MessageDao {
     @Query("UPDATE messages SET is_read = :isRead WHERE id = :messageId")
     suspend fun setReadStatus(messageId: String, isRead: Boolean)
 
+    @Query("UPDATE messages SET is_flagged = :isFlagged WHERE id = :messageId")
+    suspend fun setFlaggedStatus(messageId: String, isFlagged: Boolean)
+
     @Query("UPDATE messages SET is_read = :isRead, is_flagged = :isFlagged WHERE folder_id = :folderId AND uid = :uid")
     suspend fun updateFlagsByUid(folderId: String, uid: Long, isRead: Boolean, isFlagged: Boolean)
 
@@ -237,12 +249,30 @@ interface MessageDao {
     }
 
     @Query(
-        "SELECT m.* FROM messages m " +
-            "INNER JOIN message_fts f ON m.id = f.message_id " +
-            "WHERE f.account_id = :accountId AND message_fts MATCH :ftsQuery " +
-            "ORDER BY m.received_at_epoch_ms DESC LIMIT :limit",
+        """
+        SELECT DISTINCT m.* FROM messages m
+        LEFT JOIN message_bodies b ON m.id = b.message_id
+        WHERE m.account_id = :accountId AND (
+            m.id IN (
+                SELECT message_id FROM message_fts
+                WHERE account_id = :accountId AND message_fts MATCH :ftsQuery
+            )
+            OR m.subject LIKE :likePattern ESCAPE '\'
+            OR m.from_name LIKE :likePattern ESCAPE '\'
+            OR m.from_address LIKE :likePattern ESCAPE '\'
+            OR m.snippet LIKE :likePattern ESCAPE '\'
+            OR b.plain_text LIKE :likePattern ESCAPE '\'
+        )
+        ORDER BY m.received_at_epoch_ms DESC
+        LIMIT :limit
+        """,
     )
-    suspend fun searchMessages(accountId: String, ftsQuery: String, limit: Int = 100): List<MessageEntity>
+    suspend fun searchMessages(
+        accountId: String,
+        ftsQuery: String,
+        likePattern: String,
+        limit: Int = 100,
+    ): List<MessageEntity>
 
     @Transaction
     suspend fun saveMessageBodyAndIndex(

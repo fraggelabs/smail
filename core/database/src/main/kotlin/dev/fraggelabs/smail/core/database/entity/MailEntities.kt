@@ -238,6 +238,8 @@ data class PendingActionEntity(
     companion object {
         const val ACTION_MARK_READ = "MARK_READ"
         const val ACTION_MARK_UNREAD = "MARK_UNREAD"
+        const val ACTION_STAR = "STAR"
+        const val ACTION_UNSTAR = "UNSTAR"
         const val ACTION_MOVE_FOLDER = "MOVE_FOLDER"
         const val ACTION_DELETE = "DELETE"
         const val ACTION_SAVE_DRAFT = "SAVE_DRAFT"

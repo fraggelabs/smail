@@ -31,8 +31,11 @@ data class InboxUiState(
     val activeAccount: Account? = null,
     val folders: List<MailFolder> = emptyList(),
     val activeFolder: MailFolder? = null,
+    val isViewingStarred: Boolean = false,
+    val starredCount: Int = 0,
     val messages: List<MessageSummary> = emptyList(),
     val isRefreshing: Boolean = false,
+    val isCreatingFolder: Boolean = false,
     val isSearchActive: Boolean = false,
     val searchQuery: String = "",
     val searchResults: List<MessageSummary> = emptyList(),
@@ -43,14 +46,21 @@ data class InboxUiState(
 ) {
     val showReauthPrompt: Boolean
         get() = vaultHealth is VaultHealthState.RecoveryRequired || activeAccount?.needsReauth == true
+
+    val headerTitle: String
+        get() = if (isViewingStarred) "Starred" else activeFolder?.displayName ?: "Inbox"
 }
 
 sealed interface InboxIntent {
     data class SelectAccount(val accountId: String) : InboxIntent
     data class SelectFolder(val folderId: String) : InboxIntent
+    data object SelectStarred : InboxIntent
     data object Refresh : InboxIntent
     data class ToggleRead(val message: MessageSummary) : InboxIntent
-    data class ArchiveOrDelete(val message: MessageSummary) : InboxIntent
+    data class ToggleStar(val message: MessageSummary) : InboxIntent
+    data class DeleteMessage(val message: MessageSummary) : InboxIntent
+    data class MoveMessage(val message: MessageSummary, val targetFolder: MailFolder) : InboxIntent
+    data class CreateFolder(val name: String) : InboxIntent
     data class SetSearchActive(val active: Boolean) : InboxIntent
     data class UpdateSearchQuery(val query: String) : InboxIntent
     data class UpdateReauthPassword(val password: String) : InboxIntent
@@ -70,6 +80,7 @@ class InboxViewModel @Inject constructor(
 
     private val selectedAccountId = MutableStateFlow<String?>(null)
     private val selectedFolderId = MutableStateFlow<String?>(null)
+    private val viewingStarred = MutableStateFlow(false)
 
     private val _state = MutableStateFlow(InboxUiState())
     val state: StateFlow<InboxUiState> = _state.asStateFlow()
@@ -92,27 +103,37 @@ class InboxViewModel @Inject constructor(
             is InboxIntent.SelectAccount -> {
                 selectedAccountId.value = intent.accountId
                 selectedFolderId.value = null
+                viewingStarred.value = false
             }
             is InboxIntent.SelectFolder -> {
+                viewingStarred.value = false
                 selectedFolderId.value = intent.folderId
+            }
+            InboxIntent.SelectStarred -> {
+                viewingStarred.value = true
             }
             InboxIntent.Refresh -> refreshActiveAccount()
             is InboxIntent.ToggleRead -> toggleRead(intent.message)
-            is InboxIntent.ArchiveOrDelete -> archiveOrDelete(intent.message)
-            is InboxIntent.SetSearchActive -> {
-                _state.update {
-                    it.copy(
-                        isSearchActive = intent.active,
-                        searchQuery = if (intent.active) it.searchQuery else "",
-                        searchResults = if (intent.active) it.searchResults else emptyList(),
-                    )
-                }
-            }
+            is InboxIntent.ToggleStar -> toggleStar(intent.message)
+            is InboxIntent.DeleteMessage -> deleteMessage(intent.message)
+            is InboxIntent.MoveMessage -> moveMessage(intent.message, intent.targetFolder)
+            is InboxIntent.CreateFolder -> createFolder(intent.name)
+            is InboxIntent.SetSearchActive -> handleSetSearchActive(intent.active)
             is InboxIntent.UpdateSearchQuery -> updateSearch(intent.query)
             is InboxIntent.UpdateReauthPassword -> _state.update {
                 it.copy(reauthPasswordInput = intent.password, reauthError = null)
             }
             InboxIntent.SubmitReauth -> submitVaultRecovery()
+        }
+    }
+
+    private fun handleSetSearchActive(active: Boolean) {
+        _state.update {
+            it.copy(
+                isSearchActive = active,
+                searchQuery = if (active) it.searchQuery else "",
+                searchResults = if (active) it.searchResults else emptyList(),
+            )
         }
     }
 
@@ -138,6 +159,14 @@ class InboxViewModel @Inject constructor(
                 }
             }
         }
+
+        viewModelScope.launch {
+            selectedAccountId.flatMapLatest { accountId ->
+                if (accountId == null) flowOf(0) else mailRepository.observeStarredCount(accountId)
+            }.collect { count ->
+                _state.update { it.copy(starredCount = count) }
+            }
+        }
     }
 
     private fun observeFoldersAndMessages() {
@@ -145,36 +174,47 @@ class InboxViewModel @Inject constructor(
             val foldersFlow = selectedAccountId.flatMapLatest { accountId ->
                 if (accountId == null) flowOf(emptyList()) else mailRepository.observeFolders(accountId)
             }
-            val activeFolderFlow = combine(foldersFlow, selectedFolderId) { folders, chosenFolderId ->
+            val selectionFlow = combine(
+                selectedAccountId,
+                foldersFlow,
+                selectedFolderId,
+                viewingStarred,
+            ) { accountId, folders, chosenFolderId, isStarred ->
                 val active = folders.firstOrNull { it.id == chosenFolderId }
                     ?: folders.firstOrNull { it.role == MailFolderRole.INBOX }
                     ?: folders.firstOrNull()
-                folders to active
+                FolderSelection(accountId, folders, active, isStarred)
             }
-            activeFolderFlow.flatMapLatest { (folders, activeFolder) ->
-                val messagesFlow = if (activeFolder == null) {
-                    flowOf(emptyList())
-                } else {
-                    mailRepository.observeMessages(activeFolder.id)
+            selectionFlow.flatMapLatest { sel ->
+                val messagesFlow = when {
+                    sel.isStarred && sel.accountId != null -> mailRepository.observeStarredMessages(sel.accountId)
+                    sel.activeFolder != null -> mailRepository.observeMessages(sel.activeFolder.id)
+                    else -> flowOf(emptyList())
                 }
-                messagesFlow.combine(flowOf(folders to activeFolder)) { msgs, (f, af) ->
-                    Triple(f, af, msgs)
-                }
-            }.collect { (folders, activeFolder, messages) ->
+                messagesFlow.combine(flowOf(sel)) { msgs, s -> s to msgs }
+            }.collect { (sel, messages) ->
                 _state.update {
                     it.copy(
-                        folders = folders,
-                        activeFolder = activeFolder,
+                        folders = sel.folders,
+                        activeFolder = sel.activeFolder,
+                        isViewingStarred = sel.isStarred,
                         messages = messages,
                     )
                 }
-                if (activeFolder != null) {
-                    syncFolderIfNeverSynced(activeFolder)
-                    scheduleRecentBodyPrefetch(activeFolder.id, messages.firstOrNull()?.id)
+                if (!sel.isStarred && sel.activeFolder != null) {
+                    syncFolderIfNeverSynced(sel.activeFolder)
+                    scheduleRecentBodyPrefetch(sel.activeFolder.id, messages.firstOrNull()?.id)
                 }
             }
         }
     }
+
+    private data class FolderSelection(
+        val accountId: String?,
+        val folders: List<MailFolder>,
+        val activeFolder: MailFolder?,
+        val isStarred: Boolean,
+    )
 
     private fun syncFolderIfNeverSynced(folder: MailFolder) {
         if (folder.lastSyncedAtEpochMs != null) return
@@ -199,7 +239,7 @@ class InboxViewModel @Inject constructor(
     private fun refreshActiveAccount() {
         val accountId = _state.value.activeAccount?.id ?: return
         if (_state.value.isRefreshing) return
-        val activeFolderId = _state.value.activeFolder?.id
+        val activeFolderId = if (_state.value.isViewingStarred) null else _state.value.activeFolder?.id
 
         viewModelScope.launch {
             _state.update { it.copy(isRefreshing = true) }
@@ -234,15 +274,47 @@ class InboxViewModel @Inject constructor(
         }
     }
 
-    private fun archiveOrDelete(message: MessageSummary) {
+    private fun toggleStar(message: MessageSummary) {
         viewModelScope.launch {
-            val activeRole = _state.value.activeFolder?.role
-            val shouldArchive = activeRole != MailFolderRole.ARCHIVE && activeRole != MailFolderRole.TRASH
-            if (shouldArchive && mailRepository.archiveMessage(message.id)) {
-                _effects.send(InboxEffect.ShowSnackbar("Archived"))
-            } else {
-                mailRepository.deleteMessage(message.id)
-                _effects.send(InboxEffect.ShowSnackbar("Moved to Trash"))
+            mailRepository.setStarredStatus(message.id, !message.isFlagged)
+        }
+    }
+
+    private fun deleteMessage(message: MessageSummary) {
+        viewModelScope.launch {
+            val isAlreadyInTrash = _state.value.activeFolder?.role == MailFolderRole.TRASH &&
+                !_state.value.isViewingStarred
+            mailRepository.deleteMessage(message.id)
+            _effects.send(
+                InboxEffect.ShowSnackbar(if (isAlreadyInTrash) "Deleted permanently" else "Moved to Trash"),
+            )
+        }
+    }
+
+    private fun moveMessage(message: MessageSummary, targetFolder: MailFolder) {
+        viewModelScope.launch {
+            val moved = mailRepository.moveMessageToFolder(message.id, targetFolder.id)
+            if (moved) {
+                _effects.send(InboxEffect.ShowSnackbar("Moved to ${targetFolder.displayName}"))
+            }
+        }
+    }
+
+    private fun createFolder(name: String) {
+        val accountId = _state.value.activeAccount?.id ?: return
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+
+        viewModelScope.launch {
+            _state.update { it.copy(isCreatingFolder = true) }
+            runCatching {
+                mailRepository.createFolder(accountId, trimmed)
+            }.onSuccess { folder ->
+                _state.update { it.copy(isCreatingFolder = false) }
+                _effects.send(InboxEffect.ShowSnackbar("Created folder \"${folder.displayName}\""))
+            }.onFailure { err ->
+                _state.update { it.copy(isCreatingFolder = false) }
+                _effects.send(InboxEffect.ShowSnackbar(err.message ?: "Unable to create folder."))
             }
         }
     }
@@ -294,6 +366,6 @@ class InboxViewModel @Inject constructor(
     }
 
     companion object {
-        private const val SEARCH_DEBOUNCE_MS = 180L
+        private const val SEARCH_DEBOUNCE_MS = 150L
     }
 }

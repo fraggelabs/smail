@@ -89,6 +89,13 @@ class ImapClient(
         session.listFolders()
     }
 
+    suspend fun createFolder(
+        config: ImapServerConfig,
+        rawFolderName: String,
+    ): RemoteFolder = withSession(config) { session ->
+        session.createFolder(rawFolderName)
+    }
+
     suspend fun fetchFolderSnapshot(
         config: ImapServerConfig,
         folderName: String,
@@ -251,6 +258,35 @@ class ImapClient(
             }
             return result.sortedWith(
                 compareBy<RemoteFolder> { roleSortOrder(it.role) }.thenBy { it.displayName.lowercase() },
+            )
+        }
+
+        fun createFolder(rawFolderName: String): RemoteFolder {
+            val cleaned = sanitizeFolderName(rawFolderName)
+            require(cleaned.isNotEmpty()) { "Folder name cannot be empty." }
+            val defaultFolder = store.defaultFolder
+            val separator = runCatching { defaultFolder.separator }.getOrDefault('/')
+            val safeName = cleaned.replace('/', separator).replace('\\', separator)
+                .trim(separator)
+            require(safeName.isNotEmpty() && !safeName.contains("..")) {
+                "Invalid folder name."
+            }
+            val folder = defaultFolder.getFolder(safeName) as? IMAPFolder
+                ?: error("Unable to resolve IMAP folder handle.")
+            if (!folder.exists()) {
+                val created = folder.create(Folder.HOLDS_MESSAGES)
+                check(created) { "Server refused to create folder '$safeName'." }
+            }
+            runCatching { folder.isSubscribed = true }
+            val attributes = runCatching { folder.attributes ?: emptyArray() }.getOrDefault(emptyArray())
+            val role = ImapFolderMapper.resolveRole(folder.fullName, attributes)
+            return RemoteFolder(
+                fullName = folder.fullName,
+                displayName = folder.name.ifBlank { folder.fullName },
+                role = role,
+                delimiter = separator.toString(),
+                unreadCount = 0,
+                totalCount = 0,
             )
         }
 
@@ -572,6 +608,11 @@ class ImapClient(
         }
     }
 
+    private fun sanitizeFolderName(raw: String): String = raw
+        .filter { ch -> ch >= ' ' && ch != '\u007F' }
+        .trim()
+        .take(MAX_FOLDER_NAME_LENGTH)
+
     private fun roleSortOrder(role: FolderRole): Int = when (role) {
         FolderRole.INBOX -> 0
         FolderRole.SENT -> 1
@@ -587,5 +628,6 @@ class ImapClient(
         const val DEFAULT_INITIAL_WINDOW: Int = 100
         private const val FAST_FULL_FETCH_MAX_BYTES: Long = 2L * 1024L * 1024L
         private const val DEFAULT_STREAM_BUFFER: Int = 16 * 1024
+        private const val MAX_FOLDER_NAME_LENGTH: Int = 64
     }
 }

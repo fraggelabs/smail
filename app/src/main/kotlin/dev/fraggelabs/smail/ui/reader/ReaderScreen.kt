@@ -1,6 +1,7 @@
 package dev.fraggelabs.smail.ui.reader
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -23,10 +24,11 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.Forward
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.outlined.ReplyAll
-import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.Delete
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.HideImage
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MarkEmailUnread
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -91,6 +94,7 @@ import dev.fraggelabs.smail.domain.model.AttachmentItem
 import dev.fraggelabs.smail.domain.model.MessageDetail
 import dev.fraggelabs.smail.domain.model.MessageSummary
 import dev.fraggelabs.smail.ui.components.HardenedMailWebView
+import dev.fraggelabs.smail.ui.components.MoveToFolderSheet
 import dev.fraggelabs.smail.ui.components.RelativeTimeFormatter
 import dev.fraggelabs.smail.ui.components.SenderMonogramAvatar
 import dev.fraggelabs.smail.ui.theme.LocalIsDarkTheme
@@ -124,7 +128,9 @@ fun ReaderScreen(
                     file = effect.file,
                     mimeType = effect.mimeType,
                 )
-                is ReaderEffect.ShowSnackbar -> snackbarHostState.showSnackbar(effect.message)
+                is ReaderEffect.ShowSnackbar -> {
+                    Toast.makeText(context, effect.message, Toast.LENGTH_SHORT).show()
+                }
                 ReaderEffect.NavigateBack -> onBack()
             }
         }
@@ -135,8 +141,11 @@ fun ReaderScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             ReaderTopBar(
+                isStarred = state.detail?.isFlagged == true,
+                showStarAction = state.detail != null,
                 showDarkCanvasToggle = isDarkTheme && state.detail?.body?.hasComplexInlineStyling == true,
                 onBack = onBack,
+                onToggleStar = { viewModel.onIntent(ReaderIntent.ToggleStar) },
                 onToggleDarkCanvas = { viewModel.onIntent(ReaderIntent.ToggleForceDarkCanvas) },
             )
         },
@@ -155,7 +164,7 @@ fun ReaderScreen(
             state.detail?.let { detail ->
                 ReaderFloatingToolbar(
                     onReply = { mode -> onReply(detail.accountId, detail.id, mode) },
-                    onArchive = { viewModel.onIntent(ReaderIntent.ArchiveMessage) },
+                    onMoveToFolder = { viewModel.onIntent(ReaderIntent.OpenMoveFolderSheet) },
                     onDelete = { viewModel.onIntent(ReaderIntent.DeleteMessage) },
                     onMarkUnread = { viewModel.onIntent(ReaderIntent.MarkUnreadAndExit) },
                     modifier = Modifier
@@ -166,6 +175,15 @@ fun ReaderScreen(
                 )
             }
         }
+    }
+
+    if (state.showMoveFolderSheet) {
+        MoveToFolderSheet(
+            folders = state.folders,
+            excludeFolderId = state.detail?.folderId,
+            onSelectFolder = { folder -> viewModel.onIntent(ReaderIntent.MoveToFolder(folder)) },
+            onDismiss = { viewModel.onIntent(ReaderIntent.DismissMoveFolderSheet) },
+        )
     }
 
     state.pendingLinkConfirmation?.let { suspiciousLink ->
@@ -189,8 +207,11 @@ fun ReaderScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReaderTopBar(
+    isStarred: Boolean,
+    showStarAction: Boolean,
     showDarkCanvasToggle: Boolean,
     onBack: () -> Unit,
+    onToggleStar: () -> Unit,
     onToggleDarkCanvas: () -> Unit,
 ) {
     TopAppBar(
@@ -205,6 +226,15 @@ private fun ReaderTopBar(
             }
         },
         actions = {
+            if (showStarAction) {
+                IconButton(onClick = onToggleStar) {
+                    Icon(
+                        imageVector = if (isStarred) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                        contentDescription = if (isStarred) "Remove star" else "Star message",
+                        tint = if (isStarred) Color(0xFFF5A623) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             if (showDarkCanvasToggle) {
                 IconButton(onClick = onToggleDarkCanvas) {
                     Icon(
@@ -553,7 +583,7 @@ private fun AttachmentsStrip(
 @Composable
 private fun ReaderFloatingToolbar(
     onReply: (mode: String) -> Unit,
-    onArchive: () -> Unit,
+    onMoveToFolder: () -> Unit,
     onDelete: () -> Unit,
     onMarkUnread: () -> Unit,
     modifier: Modifier = Modifier,
@@ -615,8 +645,8 @@ private fun ReaderFloatingToolbar(
         }
 
         Spacer(modifier = Modifier.width(4.dp))
-        IconButton(onClick = onArchive) {
-            Icon(Icons.Outlined.Archive, contentDescription = "Archive")
+        IconButton(onClick = onMoveToFolder) {
+            Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = "Move to folder")
         }
         IconButton(onClick = onDelete) {
             Icon(Icons.Outlined.Delete, contentDescription = "Delete")

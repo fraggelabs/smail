@@ -513,6 +513,12 @@ class SyncCoordinatorTest {
         override fun observeMessagesInFolder(folderId: String): Flow<List<MessageEntity>> =
             flowOf(messages.values.filter { it.folderId == folderId })
 
+        override fun observeStarredMessages(accountId: String): Flow<List<MessageEntity>> =
+            flowOf(messages.values.filter { it.accountId == accountId && it.isFlagged })
+
+        override fun observeStarredCount(accountId: String): Flow<Int> =
+            flowOf(messages.values.count { it.accountId == accountId && it.isFlagged })
+
         override fun observeThreadMessages(accountId: String, threadKey: String): Flow<List<MessageEntity>> =
             flowOf(messages.values.filter { it.accountId == accountId && it.threadKey == threadKey })
 
@@ -587,6 +593,10 @@ class SyncCoordinatorTest {
             messages[messageId]?.let { messages[messageId] = it.copy(isRead = isRead) }
         }
 
+        override suspend fun setFlaggedStatus(messageId: String, isFlagged: Boolean) {
+            messages[messageId]?.let { messages[messageId] = it.copy(isFlagged = isFlagged) }
+        }
+
         override suspend fun updateFlagsByUid(folderId: String, uid: Long, isRead: Boolean, isFlagged: Boolean) {
             messages.values.firstOrNull { it.folderId == folderId && it.uid == uid }?.let {
                 messages[it.id] = it.copy(isRead = isRead, isFlagged = isFlagged)
@@ -621,8 +631,12 @@ class SyncCoordinatorTest {
             ftsEntries.entries.removeIf { it.value.accountId == accountId }
         }
 
-        override suspend fun searchMessages(accountId: String, ftsQuery: String, limit: Int): List<MessageEntity> =
-            emptyList()
+        override suspend fun searchMessages(
+            accountId: String,
+            ftsQuery: String,
+            likePattern: String,
+            limit: Int,
+        ): List<MessageEntity> = emptyList()
     }
 
     private class InMemoryPendingActionDao : PendingActionDao {

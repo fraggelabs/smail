@@ -64,10 +64,13 @@ class AliasAndSearchSanitizerTest {
     }
 
     @Test
-    fun `fts query sanitizer strips operators and builds safe prefix queries`() {
-        assertEquals(""""invoice"* "purelymail"*""", FtsQuerySanitizer.toSafeMatchQuery("invoice purelymail"))
-        assertEquals(""""alice@custom.org"*""", FtsQuerySanitizer.toSafeMatchQuery("alice@custom.org"))
-        assertEquals(""""report"* "2026"*""", FtsQuerySanitizer.toSafeMatchQuery("""report" OR NEAR/3 * 2026:"""))
+    fun `fts query sanitizer strips operators and builds safe FTS4 prefix queries`() {
+        assertEquals("invoice* purelymail*", FtsQuerySanitizer.toSafeMatchQuery("invoice purelymail"))
+        assertEquals("andrea*", FtsQuerySanitizer.toSafeMatchQuery("Andrea")?.lowercase())
+        assertEquals("alice* custom* org*", FtsQuerySanitizer.toSafeMatchQuery("alice@custom.org"))
+        assertEquals("report* 2026*", FtsQuerySanitizer.toSafeMatchQuery("""report" OR NEAR/3 * 2026:"""))
         assertNull(FtsQuerySanitizer.toSafeMatchQuery("""   OR AND * ""   """))
+        assertEquals("%Andrea%", FtsQuerySanitizer.toLikePattern("  Andrea  "))
+        assertEquals("""%100\%\_test%""", FtsQuerySanitizer.toLikePattern("100%_test"))
     }
 }

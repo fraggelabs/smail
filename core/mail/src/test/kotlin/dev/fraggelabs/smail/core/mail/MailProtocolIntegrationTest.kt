@@ -147,6 +147,17 @@ class MailProtocolIntegrationTest {
         )
         assertTrue(streamed)
         assertEquals("attachment payload", downloaded.toString(Charsets.UTF_8))
+
+        // Verify starring (\Flagged), creating a custom folder, and moving mail into it over IMAPS.
+        imapClient.setFlags(bobImap, "INBOX", listOf(envelope.uid), flagged = true)
+        val createdFolder = imapClient.createFolder(bobImap, "Receipts")
+        assertEquals("Receipts", createdFolder.displayName)
+        assertEquals(FolderRole.CUSTOM, createdFolder.role)
+
+        imapClient.moveMessages(bobImap, "INBOX", createdFolder.fullName, listOf(envelope.uid))
+        val movedSnapshot = imapClient.fetchFolderSnapshot(bobImap, createdFolder.fullName)
+        assertEquals(1, movedSnapshot.newEnvelopes.size)
+        assertTrue(movedSnapshot.newEnvelopes.first().isFlagged)
     }
 
     @Test

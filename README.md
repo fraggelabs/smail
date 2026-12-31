@@ -17,7 +17,18 @@
 
 <p align="center">
   <a href="https://github.com/fraggelabs/smail/releases/latest"><img src="docs/badges/get-it-on-github.png" alt="Get it on GitHub" width="210" /></a>
-  <a href="https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://add/https://github.com/fraggelabs/smail"><img src="docs/badges/get-it-on-obtainium.png" alt="Get it on Obtainium" width="210" /></a>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fadd%2Fhttps%3A%2F%2Fgithub.com%2Ffraggelabs%2Fsmail"><img src="docs/badges/get-it-on-obtainium.png" alt="Get it on Obtainium" width="210" /></a>
+</p>
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/01-inbox-light.png" alt="Inbox — Light Theme" width="205" />
+  <img src="docs/screenshots/02-reader-light.png" alt="Message Reader — Light Theme" width="205" />
+  <img src="docs/screenshots/03-inbox-dark.png" alt="Inbox — Dark Theme" width="205" />
+  <img src="docs/screenshots/04-settings-dark.png" alt="Settings — Dark Theme" width="205" />
 </p>
 
 ---

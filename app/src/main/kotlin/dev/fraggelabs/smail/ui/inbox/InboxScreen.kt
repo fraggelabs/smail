@@ -181,16 +181,13 @@ fun InboxScreen(
                     scope.launch { drawerState.close() }
                 },
                 onCreateFolderClick = {
-                    scope.launch { drawerState.close() }
                     overlays = overlays.copy(showCreateFolder = true)
                 },
                 onCreateLabelClick = {
-                    scope.launch { drawerState.close() }
                     overlays = overlays.copy(showCreateLabel = true)
                 },
                 onEditLabel = { label ->
                     SmailHaptics.longPress(view)
-                    scope.launch { drawerState.close() }
                     overlays = overlays.copy(editingLabel = label)
                 },
                 onOpenSettings = {

@@ -98,6 +98,21 @@ class ImapClient(
         session.createFolder(rawFolderName)
     }
 
+    suspend fun renameFolder(
+        config: ImapServerConfig,
+        oldFolderName: String,
+        newRawName: String,
+    ): RemoteFolder = withSession(config) { session ->
+        session.renameFolder(oldFolderName, newRawName)
+    }
+
+    suspend fun deleteFolder(
+        config: ImapServerConfig,
+        folderName: String,
+    ) = withSession(config) { session ->
+        session.deleteFolder(folderName)
+    }
+
     suspend fun fetchFolderSnapshot(
         config: ImapServerConfig,
         folderName: String,
@@ -318,6 +333,54 @@ class ImapClient(
                 unreadCount = 0,
                 totalCount = 0,
             )
+        }
+
+        fun renameFolder(oldFolderName: String, newRawName: String): RemoteFolder {
+            val cleaned = sanitizeFolderName(newRawName)
+            require(cleaned.isNotEmpty()) { "Folder name cannot be empty." }
+            val defaultFolder = store.defaultFolder
+            val separator = runCatching { defaultFolder.separator }.getOrDefault('/')
+            val safeLeaf = cleaned.replace('/', separator).replace('\\', separator).trim(separator)
+            require(safeLeaf.isNotEmpty() && !safeLeaf.contains("..")) { "Invalid folder name." }
+
+            val parentPrefix = oldFolderName.substringBeforeLast(separator, "")
+            val targetFullName = if (parentPrefix.isNotEmpty() && !safeLeaf.contains(separator)) {
+                "$parentPrefix$separator$safeLeaf"
+            } else {
+                safeLeaf
+            }
+
+            val oldFolder = store.getFolder(oldFolderName) as? IMAPFolder
+                ?: error("Folder not found: $oldFolderName")
+            val newFolder = defaultFolder.getFolder(targetFullName) as? IMAPFolder
+                ?: error("Unable to resolve target folder: $targetFullName")
+            if (oldFolder.fullName != newFolder.fullName) {
+                check(oldFolder.renameTo(newFolder)) { "Server refused to rename folder." }
+                runCatching { oldFolder.isSubscribed = false }
+                runCatching { newFolder.isSubscribed = true }
+            }
+            val attributes = runCatching { newFolder.attributes ?: emptyArray() }.getOrDefault(emptyArray())
+            return RemoteFolder(
+                fullName = newFolder.fullName,
+                displayName = newFolder.name.ifBlank { newFolder.fullName },
+                role = ImapFolderMapper.resolveRole(newFolder.fullName, attributes),
+                delimiter = separator.toString(),
+                unreadCount = 0,
+                totalCount = 0,
+            )
+        }
+
+        /**
+         * Deletes a custom folder and its contents using standard IMAP folder deletion.
+         */
+        fun deleteFolder(folderName: String) {
+            require(!folderName.equals("INBOX", ignoreCase = true)) {
+                "Cannot delete INBOX."
+            }
+            val folder = store.getFolder(folderName) as? IMAPFolder ?: return
+            if (!folder.exists()) return
+            runCatching { folder.isSubscribed = false }
+            check(folder.delete(true)) { "Server refused to delete folder '$folderName'." }
         }
 
         fun fetchFolderSnapshot(

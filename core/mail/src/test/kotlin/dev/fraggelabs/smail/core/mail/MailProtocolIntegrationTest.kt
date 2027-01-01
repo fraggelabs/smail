@@ -191,6 +191,52 @@ class MailProtocolIntegrationTest {
     }
 
     @Test
+    fun `renames and deletes custom folder with standard IMAP behavior`() = runTest {
+        val aliceSmtp = SmtpServerConfig(
+            host = "localhost",
+            port = greenMail.smtps.port,
+            tlsMode = TlsMode.IMPLICIT_TLS,
+            username = "alice@example.org",
+            password = "app-password-123",
+        )
+        val bobImap = ImapServerConfig(
+            host = "localhost",
+            port = greenMail.imaps.port,
+            tlsMode = TlsMode.IMPLICIT_TLS,
+            username = "bob@example.org",
+            password = "bob-password-456",
+        )
+
+        val built = MimeMessageBuilder.build(
+            OutgoingMailDraft(
+                from = MailAddress("alice@example.org", "Alice"),
+                to = listOf(MailAddress("bob@example.org", "Bob")),
+                subject = "Folder test",
+                plainTextBody = "Stored inside custom folder",
+            ),
+        )
+        smtpClient.send(aliceSmtp, built.rawMimeBytes)
+
+        val initialInbox = imapClient.fetchFolderSnapshot(bobImap, "INBOX")
+        val uid = initialInbox.newEnvelopes.single().uid
+
+        val folder = imapClient.createFolder(bobImap, "Receipts")
+        imapClient.moveMessages(bobImap, "INBOX", folder.fullName, listOf(uid))
+        assertEquals(0, imapClient.fetchFolderSnapshot(bobImap, "INBOX").totalCount)
+
+        // Rename Receipts -> TaxReceipts and verify the email stays intact.
+        val renamed = imapClient.renameFolder(bobImap, folder.fullName, "TaxReceipts")
+        assertEquals("TaxReceipts", renamed.displayName)
+        assertEquals(1, imapClient.fetchFolderSnapshot(bobImap, renamed.fullName).totalCount)
+
+        // Standard IMAP delete removes the folder and its contents cleanly.
+        imapClient.deleteFolder(bobImap, renamed.fullName)
+        val foldersAfter = imapClient.listFolders(bobImap)
+        assertTrue(foldersAfter.none { it.fullName == renamed.fullName })
+        assertEquals(0, imapClient.fetchFolderSnapshot(bobImap, "INBOX").totalCount)
+    }
+
+    @Test
     fun `rejects untrusted self-signed cert with system trust manager and forbids STARTTLS downgrade`() = runTest {
         // 1. Default system TrustManager must reject GreenMail's self-signed certificate.
         val strictDefaultImap = ImapClient(sessionFactory = MailSessionFactory(), ioDispatcher = Dispatchers.IO)

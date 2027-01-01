@@ -48,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.fraggelabs.smail.domain.model.MailFolder
 import dev.fraggelabs.smail.domain.model.MessageSummary
 
 @Composable
@@ -131,6 +132,98 @@ internal fun CreateFolderDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isCreating) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+internal fun EditFolderDialog(
+    folder: MailFolder,
+    isUpdating: Boolean,
+    onRename: (String) -> Unit,
+    onRequestDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var folderName by remember(folder) { mutableStateOf(folder.displayName) }
+    val canSave = folderName.isNotBlank() && folderName.trim() != folder.displayName && !isUpdating
+    AlertDialog(
+        onDismissRequest = { if (!isUpdating) onDismiss() },
+        title = { Text("Edit folder") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = { folderName = it },
+                    label = { Text("Folder name") },
+                    singleLine = true,
+                    enabled = !isUpdating,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (canSave) onRename(folderName.trim()) },
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                TextButton(
+                    onClick = onRequestDelete,
+                    enabled = !isUpdating,
+                ) {
+                    Text("Delete folder", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onRename(folderName.trim()) },
+                enabled = canSave,
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isUpdating) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+internal fun DeleteFolderConfirmDialog(
+    folderName: String,
+    isDeleting: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = { if (!isDeleting) onDismiss() },
+        title = { Text("Delete \"$folderName\"?") },
+        text = {
+            Text(
+                "Permanently delete \"$folderName\" and all emails inside it? " +
+                    "This cannot be undone.",
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = !isDeleting,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) {
+                Text(if (isDeleting) "Deleting..." else "Delete folder")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isDeleting) {
                 Text("Cancel")
             }
         },

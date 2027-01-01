@@ -159,6 +159,7 @@ fun InboxScreen(
         onUndoHaptic = { SmailHaptics.subtleTick(view) },
     )
 
+    val closeDrawer: () -> Unit = { scope.launch { drawerState.close() } }
     ModalNavigationDrawer(
         drawerState = drawerState,
         // Disable drag interception while sliding open so rapid taps on folders always register.
@@ -168,32 +169,20 @@ fun InboxScreen(
                 drawerState = drawerState,
                 state = state,
                 onSelectAccount = { id -> viewModel.onIntent(InboxIntent.SelectAccount(id)) },
-                onSelectFolder = { id ->
-                    viewModel.onIntent(InboxIntent.SelectFolder(id))
-                    scope.launch { drawerState.close() }
+                onSelectFolder = { id -> viewModel.onIntent(InboxIntent.SelectFolder(id)); closeDrawer() },
+                onSelectStarred = { viewModel.onIntent(InboxIntent.SelectStarred); closeDrawer() },
+                onSelectLabel = { id -> viewModel.onIntent(InboxIntent.SelectLabel(id)); closeDrawer() },
+                onCreateFolderClick = { overlays = overlays.copy(showCreateFolder = true) },
+                onEditFolder = { folder ->
+                    SmailHaptics.longPress(view)
+                    overlays = overlays.copy(editingFolder = folder)
                 },
-                onSelectStarred = {
-                    viewModel.onIntent(InboxIntent.SelectStarred)
-                    scope.launch { drawerState.close() }
-                },
-                onSelectLabel = { id ->
-                    viewModel.onIntent(InboxIntent.SelectLabel(id))
-                    scope.launch { drawerState.close() }
-                },
-                onCreateFolderClick = {
-                    overlays = overlays.copy(showCreateFolder = true)
-                },
-                onCreateLabelClick = {
-                    overlays = overlays.copy(showCreateLabel = true)
-                },
+                onCreateLabelClick = { overlays = overlays.copy(showCreateLabel = true) },
                 onEditLabel = { label ->
                     SmailHaptics.longPress(view)
                     overlays = overlays.copy(editingLabel = label)
                 },
-                onOpenSettings = {
-                    scope.launch { drawerState.close() }
-                    onOpenSettings()
-                },
+                onOpenSettings = { closeDrawer(); onOpenSettings() },
             )
         },
     ) {
@@ -229,6 +218,8 @@ fun InboxScreen(
 
 private data class InboxOverlayState(
     val showCreateFolder: Boolean = false,
+    val editingFolder: MailFolder? = null,
+    val deletingFolder: MailFolder? = null,
     val showEmptyTrash: Boolean = false,
     val actionSheetMessage: MessageSummary? = null,
     val moveSheetMessage: MessageSummary? = null,
@@ -344,25 +335,13 @@ private fun InboxModalsHost(
     onConfirmEmptyTrash: () -> Unit,
     onIntent: (InboxIntent) -> Unit,
 ) {
-    if (overlays.showCreateFolder) {
-        CreateFolderDialog(
-            isCreating = state.isCreatingFolder,
-            onCreate = { name ->
-                onUpdateOverlays(overlays.copy(showCreateFolder = false))
-                onIntent(InboxIntent.CreateFolder(name))
-            },
-            onDismiss = { onUpdateOverlays(overlays.copy(showCreateFolder = false)) },
-        )
-    }
-
-    if (overlays.showEmptyTrash) {
-        EmptyTrashConfirmDialog(
-            messageCount = state.messages.size,
-            isEmptying = state.isEmptyingTrash,
-            onConfirm = onConfirmEmptyTrash,
-            onDismiss = { onUpdateOverlays(overlays.copy(showEmptyTrash = false)) },
-        )
-    }
+    InboxFolderModalsHost(
+        state = state,
+        overlays = overlays,
+        onUpdateOverlays = onUpdateOverlays,
+        onConfirmEmptyTrash = onConfirmEmptyTrash,
+        onIntent = onIntent,
+    )
 
     overlays.actionSheetMessage?.let { msg ->
         MessageQuickActionsSheet(
@@ -416,6 +395,64 @@ private fun InboxModalsHost(
             errorMessage = state.reauthError,
             onPasswordChange = { onIntent(InboxIntent.UpdateReauthPassword(it)) },
             onSubmit = { onIntent(InboxIntent.SubmitReauth) },
+        )
+    }
+}
+
+@Composable
+private fun InboxFolderModalsHost(
+    state: InboxUiState,
+    overlays: InboxOverlayState,
+    onUpdateOverlays: (InboxOverlayState) -> Unit,
+    onConfirmEmptyTrash: () -> Unit,
+    onIntent: (InboxIntent) -> Unit,
+) {
+    val view = LocalView.current
+    if (overlays.showCreateFolder) {
+        CreateFolderDialog(
+            isCreating = state.isCreatingFolder,
+            onCreate = { name ->
+                onUpdateOverlays(overlays.copy(showCreateFolder = false))
+                onIntent(InboxIntent.CreateFolder(name))
+            },
+            onDismiss = { onUpdateOverlays(overlays.copy(showCreateFolder = false)) },
+        )
+    }
+
+    overlays.editingFolder?.let { folder ->
+        EditFolderDialog(
+            folder = folder,
+            isUpdating = state.isUpdatingFolder,
+            onRename = { newName ->
+                onUpdateOverlays(overlays.copy(editingFolder = null))
+                onIntent(InboxIntent.RenameFolder(folder.id, newName))
+            },
+            onRequestDelete = {
+                onUpdateOverlays(overlays.copy(editingFolder = null, deletingFolder = folder))
+            },
+            onDismiss = { onUpdateOverlays(overlays.copy(editingFolder = null)) },
+        )
+    }
+
+    overlays.deletingFolder?.let { folder ->
+        DeleteFolderConfirmDialog(
+            folderName = folder.displayName,
+            isDeleting = state.isUpdatingFolder,
+            onConfirm = {
+                SmailHaptics.confirm(view)
+                onUpdateOverlays(overlays.copy(deletingFolder = null))
+                onIntent(InboxIntent.DeleteFolder(folder.id))
+            },
+            onDismiss = { onUpdateOverlays(overlays.copy(deletingFolder = null)) },
+        )
+    }
+
+    if (overlays.showEmptyTrash) {
+        EmptyTrashConfirmDialog(
+            messageCount = state.messages.size,
+            isEmptying = state.isEmptyingTrash,
+            onConfirm = onConfirmEmptyTrash,
+            onDismiss = { onUpdateOverlays(overlays.copy(showEmptyTrash = false)) },
         )
     }
 }
@@ -1086,6 +1123,7 @@ private fun FolderDrawerContent(
     onSelectStarred: () -> Unit,
     onSelectLabel: (String) -> Unit,
     onCreateFolderClick: () -> Unit,
+    onEditFolder: (MailFolder) -> Unit,
     onCreateLabelClick: () -> Unit,
     onEditLabel: (MailLabel) -> Unit,
     onOpenSettings: () -> Unit,
@@ -1144,6 +1182,7 @@ private fun FolderDrawerContent(
                 activeFolderId = if (isViewingFolder) state.activeFolder?.id else null,
                 onSelectFolder = onSelectFolder,
                 onCreateFolderClick = onCreateFolderClick,
+                onEditFolder = onEditFolder,
             )
 
             DrawerLabelsSection(
@@ -1173,6 +1212,7 @@ private fun DrawerCustomFoldersSection(
     activeFolderId: String?,
     onSelectFolder: (String) -> Unit,
     onCreateFolderClick: () -> Unit,
+    onEditFolder: (MailFolder) -> Unit,
 ) {
     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
     Row(
@@ -1194,11 +1234,75 @@ private fun DrawerCustomFoldersSection(
         }
     }
     customFolders.forEach { folder ->
-        FolderDrawerItem(
+        CustomFolderDrawerItem(
             folder = folder,
             selected = folder.id == activeFolderId,
             onClick = { onSelectFolder(folder.id) },
+            onLongClick = { onEditFolder(folder) },
         )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CustomFolderDrawerItem(
+    folder: MailFolder,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        Color.Transparent
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = containerColor,
+        modifier = Modifier
+            .padding(NavigationDrawerItemDefaults.ItemPadding)
+            .fillMaxWidth()
+            .height(52.dp)
+            .clip(RoundedCornerShape(28.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 16.dp, end = 24.dp),
+        ) {
+            Icon(
+                imageVector = folderIconForRole(folder.role),
+                contentDescription = null,
+                tint = contentColor,
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = folder.displayName,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (folder.unreadCount > 0) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = folder.unreadCount.toString(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = contentColor,
+                )
+            }
+        }
     }
 }
 

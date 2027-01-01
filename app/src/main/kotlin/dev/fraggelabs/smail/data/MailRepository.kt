@@ -250,6 +250,45 @@ class MailRepository @Inject constructor(
         }.getOrThrow()
     }
 
+    suspend fun renameFolder(accountId: String, folderId: String, newRawName: String): MailFolder {
+        val folder = folderDao.getFolderById(folderId) ?: error("Folder not found.")
+        require(folder.role == MailFolderRole.CUSTOM.name) { "System folders cannot be renamed." }
+        val account = accountDao.getAccountById(accountId) ?: error("Account not found.")
+        val creds = credentialVault.getCredentials(account.id) ?: error("Credentials unavailable.")
+        runCatching { syncCoordinator.flushAllPendingActions() }
+
+        val remote = imapClient.renameFolder(account.toImapConfig(creds), folder.fullName, newRawName)
+        val newId = "${account.id}:${remote.fullName}"
+        val updated = FolderEntity(
+            id = newId,
+            accountId = account.id,
+            fullName = remote.fullName,
+            displayName = remote.displayName,
+            role = remote.role.toDomainRole().name,
+            delimiter = remote.delimiter,
+            lastSyncedAtEpochMs = System.currentTimeMillis(),
+        )
+        folderDao.upsertFolder(updated)
+        if (newId != folderId) {
+            messageDao.clearFolderMessagesWithFts(folderId)
+            folderDao.deleteFolder(folderId)
+        }
+        runCatching { refreshAccountNow(accountId, priorityFolderId = newId) }
+        return updated.toDomain()
+    }
+
+    suspend fun deleteFolder(accountId: String, folderId: String) {
+        val folder = folderDao.getFolderById(folderId) ?: error("Folder not found.")
+        require(folder.role == MailFolderRole.CUSTOM.name) { "System folders cannot be deleted." }
+        val account = accountDao.getAccountById(accountId) ?: error("Account not found.")
+        val creds = credentialVault.getCredentials(account.id) ?: error("Credentials unavailable.")
+        runCatching { syncCoordinator.flushAllPendingActions() }
+
+        imapClient.deleteFolder(account.toImapConfig(creds), folder.fullName)
+        messageDao.clearFolderMessagesWithFts(folderId)
+        folderDao.deleteFolder(folderId)
+    }
+
     suspend fun isMessageBodyCached(messageId: String): Boolean {
         val existingBody = messageDao.getMessageBody(messageId)
         return existingBody != null && existingBody.sanitizerVersion >= SecurityConstants.HTML_SANITIZER_VERSION

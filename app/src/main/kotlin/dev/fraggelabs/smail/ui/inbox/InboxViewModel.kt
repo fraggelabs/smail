@@ -40,6 +40,7 @@ data class InboxUiState(
     val messages: List<MessageSummary> = emptyList(),
     val isRefreshing: Boolean = false,
     val isCreatingFolder: Boolean = false,
+    val isUpdatingFolder: Boolean = false,
     val isEmptyingTrash: Boolean = false,
     val isSearchActive: Boolean = false,
     val searchQuery: String = "",
@@ -71,6 +72,8 @@ sealed interface InboxIntent {
     data object EmptyTrash : InboxIntent
     data class MoveMessage(val message: MessageSummary, val targetFolder: MailFolder) : InboxIntent
     data class CreateFolder(val name: String) : InboxIntent
+    data class RenameFolder(val folderId: String, val newName: String) : InboxIntent
+    data class DeleteFolder(val folderId: String) : InboxIntent
     data class CreateLabel(val name: String, val colorArgb: Long) : InboxIntent
     data class UpdateLabel(val labelId: String, val name: String, val colorArgb: Long) : InboxIntent
     data class DeleteLabel(val labelId: String) : InboxIntent
@@ -189,6 +192,8 @@ class InboxViewModel @Inject constructor(
             InboxIntent.EmptyTrash -> emptyTrash()
             is InboxIntent.MoveMessage -> moveMessage(intent.message, intent.targetFolder)
             is InboxIntent.CreateFolder -> createFolder(intent.name)
+            is InboxIntent.RenameFolder -> renameFolder(intent.folderId, intent.newName)
+            is InboxIntent.DeleteFolder -> deleteFolder(intent.folderId)
             else -> Unit
         }
     }
@@ -438,6 +443,45 @@ class InboxViewModel @Inject constructor(
             }.onFailure { err ->
                 _state.update { it.copy(isCreatingFolder = false) }
                 _effects.send(InboxEffect.ShowSnackbar(err.message ?: "Unable to create folder."))
+            }
+        }
+    }
+
+    private fun renameFolder(folderId: String, newName: String) {
+        val accountId = _state.value.activeAccount?.id ?: return
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+
+        viewModelScope.launch {
+            _state.update { it.copy(isUpdatingFolder = true) }
+            runCatching {
+                mailRepository.renameFolder(accountId, folderId, trimmed)
+            }.onSuccess { renamed ->
+                if (selectedFolderId.value == folderId) {
+                    selectedFolderId.value = renamed.id
+                }
+                _state.update { it.copy(isUpdatingFolder = false) }
+            }.onFailure { err ->
+                _state.update { it.copy(isUpdatingFolder = false) }
+                _effects.send(InboxEffect.ShowSnackbar(err.message ?: "Unable to rename folder."))
+            }
+        }
+    }
+
+    private fun deleteFolder(folderId: String) {
+        val accountId = _state.value.activeAccount?.id ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isUpdatingFolder = true) }
+            runCatching {
+                mailRepository.deleteFolder(accountId, folderId)
+            }.onSuccess {
+                if (selectedFolderId.value == folderId) {
+                    selectedFolderId.value = null
+                }
+                _state.update { it.copy(isUpdatingFolder = false) }
+            }.onFailure { err ->
+                _state.update { it.copy(isUpdatingFolder = false) }
+                _effects.send(InboxEffect.ShowSnackbar(err.message ?: "Unable to delete folder."))
             }
         }
     }

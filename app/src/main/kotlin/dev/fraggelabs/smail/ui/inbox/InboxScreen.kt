@@ -356,10 +356,6 @@ private fun InboxModalsHost(
                 onUpdateOverlays(overlays.copy(actionSheetMessage = null))
                 onIntent(InboxIntent.ToggleStar(msg))
             },
-            onToggleRead = {
-                onUpdateOverlays(overlays.copy(actionSheetMessage = null))
-                onIntent(InboxIntent.ToggleRead(msg))
-            },
             onDelete = {
                 onUpdateOverlays(overlays.copy(actionSheetMessage = null))
                 onIntent(InboxIntent.DeleteMessage(msg))

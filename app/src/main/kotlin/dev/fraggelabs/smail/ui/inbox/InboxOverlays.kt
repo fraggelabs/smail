@@ -18,8 +18,6 @@ import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.MarkEmailRead
-import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -237,7 +235,6 @@ internal fun MessageQuickActionsSheet(
     onMoveToFolder: () -> Unit,
     onEditLabels: () -> Unit,
     onToggleStar: () -> Unit,
-    onToggleRead: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -279,11 +276,6 @@ internal fun MessageQuickActionsSheet(
                 label = if (message.isFlagged) "Remove star" else "Star as important",
                 tint = if (message.isFlagged) Color(0xFFF5A623) else MaterialTheme.colorScheme.onSurfaceVariant,
                 onClick = onToggleStar,
-            )
-            QuickActionRow(
-                icon = if (message.isRead) Icons.Outlined.MarkEmailUnread else Icons.Outlined.MarkEmailRead,
-                label = if (message.isRead) "Mark as unread" else "Mark as read",
-                onClick = onToggleRead,
             )
             QuickActionRow(
                 icon = Icons.Outlined.Delete,

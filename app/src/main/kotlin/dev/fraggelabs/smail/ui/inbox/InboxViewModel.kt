@@ -64,7 +64,6 @@ sealed interface InboxIntent {
     data class SelectLabel(val labelId: String) : InboxIntent
     data object SelectStarred : InboxIntent
     data object Refresh : InboxIntent
-    data class ToggleRead(val message: MessageSummary) : InboxIntent
     data class ToggleStar(val message: MessageSummary) : InboxIntent
     data class DeleteMessage(val message: MessageSummary) : InboxIntent
     data class UndoTrash(val messageId: String) : InboxIntent
@@ -182,7 +181,6 @@ class InboxViewModel @Inject constructor(
 
     private fun handleMessageAndFolderIntent(intent: InboxIntent) {
         when (intent) {
-            is InboxIntent.ToggleRead -> toggleRead(intent.message)
             is InboxIntent.ToggleStar -> toggleStar(intent.message)
             is InboxIntent.DeleteMessage -> deleteMessage(intent.message)
             is InboxIntent.UndoTrash -> trashUndoCoordinator.undo(intent.messageId)
@@ -373,14 +371,6 @@ class InboxViewModel @Inject constructor(
                     _effects.send(InboxEffect.ShowSnackbar("Sync failed: ${outcome.message}"))
                 }
             }
-        }
-    }
-
-    private fun toggleRead(message: MessageSummary) {
-        viewModelScope.launch {
-            val nextRead = !message.isRead
-            mailRepository.setReadStatus(message.id, nextRead)
-            _effects.send(InboxEffect.ShowSnackbar(if (nextRead) "Marked as read" else "Marked as unread"))
         }
     }
 

@@ -71,7 +71,6 @@ sealed interface ReaderIntent {
     data object DismissDangerousAttachment : ReaderIntent
     data object ConfirmOpenDangerousAttachment : ReaderIntent
     data object DeleteMessage : ReaderIntent
-    data object MarkUnreadAndExit : ReaderIntent
 }
 
 sealed interface ReaderEffect {
@@ -152,7 +151,6 @@ class ReaderViewModel @Inject constructor(
             is ReaderIntent.AttachmentTapped -> downloadAndInspectAttachment(intent.attachment)
             ReaderIntent.ConfirmOpenDangerousAttachment -> confirmOpenDangerousAttachment()
             ReaderIntent.DeleteMessage -> deleteActiveMessage()
-            ReaderIntent.MarkUnreadAndExit -> markUnreadAndExit()
             else -> Unit
         }
     }
@@ -250,8 +248,8 @@ class ReaderViewModel @Inject constructor(
                     }
             }
             _state.update { it.copy(isLoadingBody = false) }
-            if (loaded && _state.value.detail?.isRead == false) {
-                mailRepository.setReadStatus(messageId, isRead = true)
+            if (loaded) {
+                mailRepository.markReadIfUnread(messageId)
             }
         }
     }
@@ -356,14 +354,6 @@ class ReaderViewModel @Inject constructor(
             } else {
                 trashUndoCoordinator.stageMoveToTrash(messageId)
             }
-            _effects.send(ReaderEffect.NavigateBack)
-        }
-    }
-
-    private fun markUnreadAndExit() {
-        val messageId = _state.value.activeMessageId.ifBlank { return }
-        viewModelScope.launch {
-            mailRepository.setReadStatus(messageId, isRead = false)
             _effects.send(ReaderEffect.NavigateBack)
         }
     }

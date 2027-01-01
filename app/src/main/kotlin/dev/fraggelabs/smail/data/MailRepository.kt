@@ -469,9 +469,28 @@ class MailRepository @Inject constructor(
         return targetFile
     }
 
+    suspend fun markReadIfUnread(messageId: String) {
+        val message = messageDao.getMessageById(messageId) ?: return
+        if (!message.isRead) {
+            setReadStatus(messageId, isRead = true)
+        }
+    }
+
     suspend fun setReadStatus(messageId: String, isRead: Boolean) {
         val message = messageDao.getMessageById(messageId) ?: return
         messageDao.setReadStatus(messageId, isRead)
+        folderDao.getFolderById(message.folderId)?.let { folder ->
+            val unread = messageDao.countUnreadInFolder(folder.id)
+            folderDao.updateSyncState(
+                folderId = folder.id,
+                uidValidity = folder.uidValidity,
+                highestModSeq = folder.highestModSeq,
+                highestSyncedUid = folder.highestSyncedUid,
+                unreadCount = unread,
+                totalCount = folder.totalCount,
+                syncedAtMs = folder.lastSyncedAtEpochMs ?: System.currentTimeMillis(),
+            )
+        }
         val now = System.currentTimeMillis()
         pendingActionDao.insert(
             PendingActionEntity(

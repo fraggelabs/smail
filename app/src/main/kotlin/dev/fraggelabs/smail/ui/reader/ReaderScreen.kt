@@ -37,7 +37,6 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.HideImage
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -184,7 +183,6 @@ fun ReaderScreen(
                         SmailHaptics.confirm(view)
                         viewModel.onIntent(ReaderIntent.DeleteMessage)
                     },
-                    onMarkUnread = { viewModel.onIntent(ReaderIntent.MarkUnreadAndExit) },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
@@ -652,7 +650,6 @@ private fun ReaderFloatingToolbar(
     onReply: (mode: String) -> Unit,
     onMoveToFolder: () -> Unit,
     onDelete: () -> Unit,
-    onMarkUnread: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var replyMenuExpanded by remember { mutableStateOf(false) }
@@ -717,9 +714,6 @@ private fun ReaderFloatingToolbar(
         }
         IconButton(onClick = onDelete) {
             Icon(Icons.Outlined.Delete, contentDescription = "Delete")
-        }
-        IconButton(onClick = onMarkUnread) {
-            Icon(Icons.Outlined.MarkEmailUnread, contentDescription = "Mark unread")
         }
     }
 }

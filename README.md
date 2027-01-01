@@ -27,8 +27,8 @@
 <p align="center">
   <img src="docs/screenshots/01-inbox-light.png" alt="Inbox — Light Theme" width="205" />
   <img src="docs/screenshots/02-reader-light.png" alt="Message Reader — Light Theme" width="205" />
-  <img src="docs/screenshots/03-inbox-dark.png" alt="Inbox — Dark Theme" width="205" />
-  <img src="docs/screenshots/04-settings-dark.png" alt="Settings — Dark Theme" width="205" />
+  <img src="docs/screenshots/03-inbox-dark.png" alt="Inbox — Aurora Dark Theme" width="205" />
+  <img src="docs/screenshots/04-settings-dark.png" alt="Settings — Sunset Dark Theme" width="205" />
 </p>
 
 ---
@@ -56,7 +56,9 @@
   3. MX record resolution → provider base-domain HTTPS autoconfig (ideal for custom domains hosted on Purelymail or Migadu) → Mozilla ISPDB fallback
   - Always shows discovered hostnames, ports, TLS mode, and discovery source for your review before any password is submitted, with seamless manual fallback.
 - **Custom-Domain Sender Aliases:** Add multiple sender identities per account and automatically pre-select the matching alias when replying (prioritizing `Delivered-To` → `To` → `Cc` → primary address).
-- **Scheduled Sync & Offline-First Architecture:** WorkManager polling (`Manual`, `15m`, `30m`, `1h`, `4h`, optional Wi-Fi-only), pull-to-refresh, local notifications for newly arrived unread Inbox mail, Room FTS4 instant offline search, optimistic swipe actions, and an idempotent two-phase outbox (`SMTP send` → deduplicated `IMAP \Sent APPEND`).
+- **Colored IMAP Labels, Stars & Custom Folders:** Create unlimited colored labels synced via standard RFC 3501 IMAP keywords (with automatic discovery of existing server keywords including Thunderbird's `$label1`–`$label5`), star important messages (`\Flagged`), and create, rename, or delete custom IMAP folders.
+- **Curated Color & Gradient Themes:** Supports Android Dynamic Color (Material You) plus 10 hand-tuned Solid and Vibrant & Gradient themes (*Ocean*, *Forest*, *Indigo*, *Ember*, *Graphite*, *Solar*, *Neon*, *Sunset*, *Aurora*, and *Hyper*) adapted for both Light and Dark mode.
+- **Scheduled Sync & Offline-First Architecture:** WorkManager polling (`Manual`, `15m`, `30m`, `1h`, `4h`), pull-to-refresh, local notifications for newly arrived unread Inbox mail, Room FTS4 instant offline search, intentional Move/Delete swipe actions with Undo Trash, Empty Trash, tactile Android 14+ haptics, and an idempotent two-phase outbox (`SMTP send` → deduplicated `IMAP \Sent APPEND`).
 - **Multi-Account Ready, Single-Account Clean:** Supports multiple accounts cleanly while keeping account-switcher chrome completely hidden if you use a single account.
 
 ---

@@ -410,6 +410,66 @@ class SyncCoordinatorTest {
         assertEquals(1, freshLabelDao.allRefs().size)
     }
 
+    @Test
+    fun `prunes orphaned negative-UID optimistic rows so restored messages never duplicate`() = runTest {
+        val accountDao = InMemoryAccountDao()
+        val folderDao = InMemoryFolderDao()
+        val messageDao = InMemoryMessageDao()
+        val labelDao = InMemoryLabelDao()
+        val pendingDao = InMemoryPendingActionDao()
+        val vault = CredentialVault(
+            storageFileProvider = { File(tempFolder.root, "vault_opt.enc") },
+            aeadProvider = FakeAeadProvider(),
+            ioDispatcher = Dispatchers.IO,
+        )
+        accountDao.upsertAccount(
+            AccountEntity(
+                id = "acct-opt",
+                emailAddress = "alice@example.org",
+                displayName = "Alice",
+                imapHost = "localhost",
+                imapPort = greenMail.imaps.port,
+                imapTlsMode = MailTlsMode.IMPLICIT_TLS.name,
+                imapUsername = "alice@example.org",
+                smtpHost = "localhost",
+                smtpPort = greenMail.smtps.port,
+                smtpTlsMode = MailTlsMode.IMPLICIT_TLS.name,
+                smtpUsername = "alice@example.org",
+                createdAtEpochMs = 1L,
+            ),
+        )
+        vault.saveCredentials("acct-opt", AccountCredentials("alice@example.org", "secret-pass"))
+
+        val imapClient = ImapClient(sessionFactory = sessionFactory, ioDispatcher = Dispatchers.IO)
+        val smtpClient = SmtpClient(sessionFactory = sessionFactory, ioDispatcher = Dispatchers.IO)
+        val coordinator = SyncCoordinator(
+            accountDao = accountDao,
+            folderDao = folderDao,
+            messageDao = messageDao,
+            labelDao = labelDao,
+            pendingActionDao = pendingDao,
+            credentialVault = vault,
+            imapClient = imapClient,
+            smtpClient = smtpClient,
+            syncNotifier = SyncNotifier {},
+            tempFileManager = SafeTempFileManager(tempFolder.root),
+        )
+
+        sendFromBob(smtpClient, "Restored email", "Body")
+        coordinator.syncAccounts(targetAccountId = "acct-opt", isScheduledSync = false)
+        val realMsg = messageDao.allMessages().single()
+
+        // Seed an orphaned negative-UID optimistic duplicate in INBOX (no matching pending move).
+        val orphan = realMsg.copy(id = "${realMsg.folderId}:-9999", uid = -9999L)
+        messageDao.upsertMessage(orphan)
+        assertEquals(2, messageDao.allMessages().size)
+
+        // Next sync must self-heal and prune the orphaned negative-UID duplicate even when unchanged!
+        coordinator.syncAccounts(targetAccountId = "acct-opt", isScheduledSync = false)
+        assertEquals(1, messageDao.allMessages().size)
+        assertEquals(realMsg.id, messageDao.allMessages().single().id)
+    }
+
     private suspend fun seedStaleInboxMessage(
         folderDao: InMemoryFolderDao,
         messageDao: InMemoryMessageDao,
@@ -588,6 +648,10 @@ class SyncCoordinatorTest {
                     lastSyncedAtEpochMs = syncedAtMs,
                 )
             }
+        }
+
+        override suspend fun deleteFolder(folderId: String) {
+            folders.remove(folderId)
         }
 
         override suspend fun getRemovedFolderIds(accountId: String, activeFolderIds: List<String>): List<String> =

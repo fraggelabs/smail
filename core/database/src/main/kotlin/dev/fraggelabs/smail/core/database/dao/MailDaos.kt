@@ -99,6 +99,9 @@ interface FolderDao {
         syncedAtMs: Long,
     )
 
+    @Query("DELETE FROM folders WHERE id = :folderId")
+    suspend fun deleteFolder(folderId: String)
+
     @Query("SELECT id FROM folders WHERE account_id = :accountId AND id NOT IN (:activeFolderIds)")
     suspend fun getRemovedFolderIds(accountId: String, activeFolderIds: List<String>): List<String>
 

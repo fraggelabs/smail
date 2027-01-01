@@ -538,7 +538,6 @@ private fun InboxBodyContent(
                 activeLabel = state.activeLabel,
                 activeFolderRole = state.activeFolder?.role,
                 folderName = state.activeFolder?.displayName ?: "Inbox",
-                onRefresh = { onIntent(InboxIntent.Refresh) },
             )
         } else {
             val isDarkTheme = LocalIsDarkTheme.current
@@ -630,7 +629,6 @@ private data class EmptyStateSpec(
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
     val title: String,
     val subtitle: String,
-    val showRefresh: Boolean,
 )
 
 private fun resolveEmptyStateSpec(
@@ -644,31 +642,26 @@ private fun resolveEmptyStateSpec(
         icon = Icons.Outlined.Search,
         title = "No matching messages",
         subtitle = "Offline search checks subjects, senders, recipients, and downloaded message bodies.",
-        showRefresh = false,
     )
     activeLabel != null -> EmptyStateSpec(
         icon = Icons.AutoMirrored.Outlined.Label,
         title = "No messages with \"${activeLabel.displayName}\"",
         subtitle = "Assign this label from the message reader or by long-pressing any email.",
-        showRefresh = false,
     )
     isViewingStarred -> EmptyStateSpec(
         icon = Icons.Outlined.StarBorder,
         title = "No starred messages",
         subtitle = "Tap the star on any important email to keep it handy here.",
-        showRefresh = false,
     )
     activeFolderRole == MailFolderRole.TRASH -> EmptyStateSpec(
         icon = Icons.Outlined.Delete,
         title = "Trash is empty",
-        subtitle = "Messages you delete will appear here.",
-        showRefresh = false,
+        subtitle = "Pull down to refresh.",
     )
     else -> EmptyStateSpec(
         icon = Icons.Outlined.Inbox,
         title = "All caught up",
         subtitle = "Pull down to check for new mail in $folderName.",
-        showRefresh = true,
     )
 }
 
@@ -679,7 +672,6 @@ private fun InboxEmptyState(
     activeLabel: MailLabel?,
     activeFolderRole: MailFolderRole?,
     folderName: String,
-    onRefresh: () -> Unit,
 ) {
     val spec = resolveEmptyStateSpec(
         isFilteringSearch = isFilteringSearch,
@@ -692,8 +684,6 @@ private fun InboxEmptyState(
         icon = spec.icon,
         title = spec.title,
         subtitle = spec.subtitle,
-        actionLabel = if (spec.showRefresh) "Check now" else null,
-        onAction = if (spec.showRefresh) onRefresh else null,
     )
 }
 

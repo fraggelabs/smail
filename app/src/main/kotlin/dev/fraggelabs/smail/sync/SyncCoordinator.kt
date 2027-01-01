@@ -30,6 +30,8 @@ import dev.fraggelabs.smail.domain.model.MailFolderRole
 import dev.fraggelabs.smail.domain.model.NewMessageNotificationItem
 import dev.fraggelabs.smail.domain.model.SyncOutcome
 import jakarta.mail.MessagingException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -57,6 +59,7 @@ class SyncCoordinator @Inject constructor(
     private val syncNotifier: SyncNotifier,
     private val tempFileManager: SafeTempFileManager,
 ) {
+    private val outboxMutex = Mutex()
 
     suspend fun syncAccounts(
         targetAccountId: String? = null,
@@ -175,7 +178,7 @@ class SyncCoordinator @Inject constructor(
         account: AccountEntity,
         imapConfig: ImapServerConfig,
         smtpConfig: SmtpServerConfig,
-    ) {
+    ) = outboxMutex.withLock {
         val actions = pendingActionDao.getActionableForAccount(account.id)
         for (action in actions) {
             try {
@@ -273,11 +276,13 @@ class SyncCoordinator @Inject constructor(
         if (uid <= 0L) return
         val optimisticId = action.payloadJson.substringAfter('|', "").ifBlank { null }
         imapClient.moveMessages(imapConfig, sourceFolder.fullName, targetFolder.fullName, listOf(uid))
-        runCatching {
-            imapClient.withSession(imapConfig) { session ->
-                syncSingleFolder(account, session, targetFolder)
+        try {
+            runCatching {
+                imapClient.withSession(imapConfig) { session ->
+                    syncSingleFolder(account, session, targetFolder)
+                }
             }
-        }.onSuccess {
+        } finally {
             if (optimisticId != null) {
                 messageDao.deleteMessage(optimisticId)
                 messageDao.deleteFtsByMessageId(optimisticId)
@@ -441,12 +446,13 @@ class SyncCoordinator @Inject constructor(
         )
 
         if (snapshot.unchanged) {
+            pruneStaleOptimisticMessages(account.id, folder.id)
             folderDao.updateSyncState(
                 folderId = folder.id,
                 uidValidity = snapshot.uidValidity,
                 highestModSeq = snapshot.highestModSeq,
                 highestSyncedUid = previousHighestUid,
-                unreadCount = folder.unreadCount,
+                unreadCount = messageDao.countUnreadInFolder(folder.id),
                 totalCount = snapshot.totalCount,
                 syncedAtMs = System.currentTimeMillis(),
             )
@@ -468,6 +474,7 @@ class SyncCoordinator @Inject constructor(
         syncMessageKeywords(account.id, folder.id, snapshot)
 
         pruneExpungedMessages(folder.id, snapshot.activeServerUids, snapshot.totalCount)
+        pruneStaleOptimisticMessages(account.id, folder.id)
 
         val unreadCount = messageDao.countUnreadInFolder(folder.id)
         folderDao.updateSyncState(
@@ -534,6 +541,21 @@ class SyncCoordinator @Inject constructor(
             val messageId = "$folderId:$uid"
             val labelIds = keywords.mapNotNull { kw -> existingByLower[kw.lowercase()]?.id }
             labelDao.replaceMessageLabels(messageId, labelIds)
+        }
+    }
+
+    private suspend fun pruneStaleOptimisticMessages(accountId: String, folderId: String) {
+        val localNegativeUids = messageDao.getUidsInFolder(folderId).filter { it < 0L }
+        if (localNegativeUids.isEmpty()) return
+        val activeOptimisticIds = pendingActionDao.getActionableForAccount(accountId)
+            .filter {
+                it.actionType == PendingActionEntity.ACTION_MOVE_FOLDER && it.targetFolderId == folderId
+            }
+            .mapNotNull { it.payloadJson.substringAfter('|', "").ifBlank { null } }
+            .toSet()
+        val staleUids = localNegativeUids.filter { uid -> "$folderId:$uid" !in activeOptimisticIds }
+        if (staleUids.isNotEmpty()) {
+            messageDao.deleteByUidsWithFts(folderId, staleUids)
         }
     }
 

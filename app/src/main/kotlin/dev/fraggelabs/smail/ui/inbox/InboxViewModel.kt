@@ -433,9 +433,8 @@ class InboxViewModel @Inject constructor(
             _state.update { it.copy(isCreatingFolder = true) }
             runCatching {
                 mailRepository.createFolder(accountId, trimmed)
-            }.onSuccess { folder ->
+            }.onSuccess {
                 _state.update { it.copy(isCreatingFolder = false) }
-                _effects.send(InboxEffect.ShowSnackbar("Created folder \"${folder.displayName}\""))
             }.onFailure { err ->
                 _state.update { it.copy(isCreatingFolder = false) }
                 _effects.send(InboxEffect.ShowSnackbar(err.message ?: "Unable to create folder."))
@@ -448,8 +447,6 @@ class InboxViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 mailRepository.createLabel(accountId, name, colorArgb)
-            }.onSuccess { label ->
-                _effects.send(InboxEffect.ShowSnackbar("Created label \"${label.displayName}\""))
             }.onFailure { err ->
                 _effects.send(InboxEffect.ShowSnackbar(err.message ?: "Unable to create label."))
             }

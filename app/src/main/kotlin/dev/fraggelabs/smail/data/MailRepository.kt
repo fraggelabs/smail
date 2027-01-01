@@ -62,6 +62,7 @@ class MailRepository @Inject constructor(
     private val tempFileManager: SafeTempFileManager,
     private val syncCoordinator: SyncCoordinator,
     private val syncScheduler: SyncScheduler,
+    private val optimisticMoveManager: OptimisticMoveManager,
 ) {
 
     private val prefetchingFolders = ConcurrentHashMap.newKeySet<String>()
@@ -203,19 +204,50 @@ class MailRepository @Inject constructor(
     suspend fun createFolder(accountId: String, rawName: String): MailFolder {
         val account = accountDao.getAccountById(accountId) ?: error("Account not found.")
         val creds = credentialVault.getCredentials(account.id) ?: error("Credentials unavailable.")
-        val remote = imapClient.createFolder(account.toImapConfig(creds), rawName)
-        val folderId = "${account.id}:${remote.fullName}"
-        val entity = FolderEntity(
-            id = folderId,
+        val cleaned = rawName.trim().filter { it >= ' ' && it != '\u007F' }
+        require(cleaned.isNotEmpty() && !cleaned.contains("..")) { "Invalid folder name." }
+
+        val delimiter = folderDao.getFolders(accountId).firstOrNull()?.delimiter?.ifBlank { "/" } ?: "/"
+        val optimisticFullName = cleaned.replace("/", delimiter).replace("\\", delimiter).trim(delimiter.first())
+        require(optimisticFullName.isNotEmpty()) { "Invalid folder name." }
+
+        val optimisticId = "${account.id}:$optimisticFullName"
+        val optimisticEntity = FolderEntity(
+            id = optimisticId,
             accountId = account.id,
-            fullName = remote.fullName,
-            displayName = remote.displayName,
-            role = remote.role.toDomainRole().name,
-            delimiter = remote.delimiter,
+            fullName = optimisticFullName,
+            displayName = optimisticFullName.substringAfterLast(delimiter),
+            role = MailFolderRole.CUSTOM.name,
+            delimiter = delimiter,
             lastSyncedAtEpochMs = System.currentTimeMillis(),
         )
-        folderDao.upsertFolder(entity)
-        return entity.toDomain()
+        val alreadyExisted = folderDao.getFolderById(optimisticId) != null
+        if (!alreadyExisted) {
+            folderDao.upsertFolder(optimisticEntity)
+        }
+
+        return runCatching {
+            val remote = imapClient.createFolder(account.toImapConfig(creds), cleaned)
+            val canonicalId = "${account.id}:${remote.fullName}"
+            val canonicalEntity = FolderEntity(
+                id = canonicalId,
+                accountId = account.id,
+                fullName = remote.fullName,
+                displayName = remote.displayName,
+                role = remote.role.toDomainRole().name,
+                delimiter = remote.delimiter,
+                lastSyncedAtEpochMs = System.currentTimeMillis(),
+            )
+            if (canonicalId != optimisticId && !alreadyExisted) {
+                folderDao.deleteFolder(optimisticId)
+            }
+            folderDao.upsertFolder(canonicalEntity)
+            canonicalEntity.toDomain()
+        }.onFailure {
+            if (!alreadyExisted) {
+                folderDao.deleteFolder(optimisticId)
+            }
+        }.getOrThrow()
     }
 
     suspend fun isMessageBodyCached(messageId: String): Boolean {
@@ -444,7 +476,7 @@ class MailRepository @Inject constructor(
         val message = messageDao.getMessageById(messageId) ?: return false
         if (message.folderId == targetFolderId) return false
         val targetFolder = folderDao.getFolderById(targetFolderId) ?: return false
-        moveMessageOptimistic(message.accountId, message.id, message.folderId, targetFolder.id)
+        optimisticMoveManager.moveMessageOptimistic(message.accountId, message.id, message.folderId, targetFolder.id)
         return true
     }
 
@@ -478,7 +510,7 @@ class MailRepository @Inject constructor(
         val message = messageDao.getMessageById(messageId) ?: return
         val trashFolder = folderDao.getFolderByRole(message.accountId, MailFolderRole.TRASH.name)
         if (trashFolder != null && trashFolder.id != message.folderId) {
-            moveMessageOptimistic(message.accountId, message.id, message.folderId, trashFolder.id)
+            optimisticMoveManager.moveMessageOptimistic(message.accountId, message.id, message.folderId, trashFolder.id)
         } else {
             val now = System.currentTimeMillis()
             messageDao.deleteMessage(messageId)
@@ -496,6 +528,8 @@ class MailRepository @Inject constructor(
                     ),
                 )
                 syncScheduler.enqueueOutboxFlush()
+            } else {
+                optimisticMoveManager.rewritePendingMoveToDelete(message.accountId, messageId, now)
             }
         }
     }
@@ -536,68 +570,6 @@ class MailRepository @Inject constructor(
         )
         syncScheduler.enqueueOutboxFlush()
         return built.messageIdHeader
-    }
-
-    private suspend fun moveMessageOptimistic(
-        accountId: String,
-        messageId: String,
-        sourceFolderId: String,
-        targetFolderId: String,
-    ) {
-        val message = messageDao.getMessageById(messageId) ?: return
-        val existingBody = messageDao.getMessageBody(messageId)
-        val existingAttachments = messageDao.getAttachments(messageId)
-        val existingLabelIds = labelDao.getLabelIdsForMessage(messageId)
-        val now = System.currentTimeMillis()
-        val tempUid = -kotlin.math.abs(System.nanoTime()).coerceAtLeast(1L)
-        val optimisticId = "$targetFolderId:$tempUid"
-
-        val movedMessage = message.copy(
-            id = optimisticId,
-            folderId = targetFolderId,
-            uid = tempUid,
-        )
-        val movedFts = MessageFtsEntity(
-            messageId = optimisticId,
-            accountId = accountId,
-            subject = movedMessage.subject,
-            fromDisplay = listOfNotNull(movedMessage.fromName, movedMessage.fromAddress).joinToString(" "),
-            recipients = "${movedMessage.toAddressesJson} ${movedMessage.ccAddressesJson}",
-            bodyText = existingBody?.plainText ?: movedMessage.snippet,
-        )
-        messageDao.upsertMessagesWithFts(listOf(movedMessage), listOf(movedFts))
-        if (existingBody != null) {
-            messageDao.upsertBody(existingBody.copy(messageId = optimisticId))
-        }
-        if (existingAttachments.isNotEmpty()) {
-            messageDao.upsertAttachments(
-                existingAttachments.map { att ->
-                    att.copy(id = "$optimisticId:${att.partIndex}", messageId = optimisticId)
-                },
-            )
-        }
-        if (existingLabelIds.isNotEmpty()) {
-            labelDao.addMessageLabels(existingLabelIds.map { MessageLabelEntity(optimisticId, it) })
-        }
-
-        messageDao.deleteMessage(messageId)
-        messageDao.deleteFtsByMessageId(messageId)
-
-        if (message.uid > 0L) {
-            pendingActionDao.insert(
-                PendingActionEntity(
-                    accountId = accountId,
-                    actionType = PendingActionEntity.ACTION_MOVE_FOLDER,
-                    folderId = sourceFolderId,
-                    targetFolderId = targetFolderId,
-                    messageId = messageId,
-                    payloadJson = "${message.uid}|$optimisticId",
-                    createdAtEpochMs = now,
-                    updatedAtEpochMs = now,
-                ),
-            )
-            syncScheduler.enqueueOutboxFlush()
-        }
     }
 
     private fun buildHardenedMime(draft: ComposeDraftInput) = MimeMessageBuilder.build(

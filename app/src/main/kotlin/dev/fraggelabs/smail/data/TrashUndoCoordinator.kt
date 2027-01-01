@@ -47,13 +47,19 @@ class TrashUndoCoordinator @Inject constructor(
         _hiddenMessageIds.update { it - messageId }
     }
 
-    suspend fun commit(messageId: String) {
+    suspend fun commit(messageId: String): Boolean {
         val wasHidden = messageId in _hiddenMessageIds.value
         if (activeStagedId == messageId) {
             activeStagedId = null
         }
-        if (!wasHidden) return
+        if (!wasHidden) return false
         mailRepository.deleteMessage(messageId)
         _hiddenMessageIds.update { it - messageId }
+        return true
+    }
+
+    suspend fun commitPendingNow(): Boolean {
+        val staged = activeStagedId ?: return false
+        return commit(staged)
     }
 }

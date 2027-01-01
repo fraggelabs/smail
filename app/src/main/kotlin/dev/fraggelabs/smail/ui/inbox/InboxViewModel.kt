@@ -84,6 +84,7 @@ sealed interface InboxIntent {
 sealed interface InboxEffect {
     data class ShowSnackbar(val message: String) : InboxEffect
     data class ShowUndoTrash(val messageId: String, val message: String) : InboxEffect
+    data object DismissSnackbar : InboxEffect
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -134,6 +135,14 @@ class InboxViewModel @Inject constructor(
                 viewingStarred.value = false
                 selectedLabelId.value = null
                 selectedFolderId.value = intent.folderId
+                val targetFolder = _state.value.folders.firstOrNull { it.id == intent.folderId }
+                if (targetFolder?.role == MailFolderRole.TRASH) {
+                    viewModelScope.launch {
+                        if (trashUndoCoordinator.commitPendingNow()) {
+                            _effects.send(InboxEffect.DismissSnackbar)
+                        }
+                    }
+                }
             }
             is InboxIntent.SelectLabel -> {
                 viewingStarred.value = false

@@ -269,11 +269,18 @@ class SyncCoordinator @Inject constructor(
     ) {
         val sourceFolder = action.folderId?.let { folderDao.getFolderById(it) } ?: return
         val targetFolder = action.targetFolderId?.let { folderDao.getFolderById(it) } ?: return
-        val uid = action.payloadJson.toLongOrNull() ?: return
+        val uid = action.payloadJson.substringBefore('|').toLongOrNull() ?: return
+        if (uid <= 0L) return
+        val optimisticId = action.payloadJson.substringAfter('|', "").ifBlank { null }
         imapClient.moveMessages(imapConfig, sourceFolder.fullName, targetFolder.fullName, listOf(uid))
         runCatching {
             imapClient.withSession(imapConfig) { session ->
                 syncSingleFolder(account, session, targetFolder)
+            }
+        }.onSuccess {
+            if (optimisticId != null) {
+                messageDao.deleteMessage(optimisticId)
+                messageDao.deleteFtsByMessageId(optimisticId)
             }
         }
     }
@@ -281,6 +288,7 @@ class SyncCoordinator @Inject constructor(
     private suspend fun replayDelete(action: PendingActionEntity, imapConfig: ImapServerConfig) {
         val folder = action.folderId?.let { folderDao.getFolderById(it) } ?: return
         val uid = action.payloadJson.toLongOrNull() ?: return
+        if (uid <= 0L) return
         imapClient.deleteMessages(imapConfig, folder.fullName, listOf(uid))
     }
 

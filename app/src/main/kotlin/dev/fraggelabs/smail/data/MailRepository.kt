@@ -458,6 +458,8 @@ class MailRepository @Inject constructor(
         val trashFolder = folderDao.getFolderByRole(accountId, MailFolderRole.TRASH.name) ?: return 0
         val account = accountDao.getAccountById(accountId) ?: return 0
         val creds = credentialVault.getCredentials(account.id) ?: error("Credentials unavailable.")
+        // Ensure any recently deleted messages still in the local outbox reach IMAP Trash first.
+        runCatching { syncCoordinator.flushAllPendingActions() }
         val expunged = imapClient.emptyFolder(account.toImapConfig(creds), trashFolder.fullName)
         messageDao.clearFolderMessagesWithFts(trashFolder.id)
         folderDao.updateSyncState(
@@ -481,18 +483,20 @@ class MailRepository @Inject constructor(
             val now = System.currentTimeMillis()
             messageDao.deleteMessage(messageId)
             messageDao.deleteFtsByMessageId(messageId)
-            pendingActionDao.insert(
-                PendingActionEntity(
-                    accountId = message.accountId,
-                    actionType = PendingActionEntity.ACTION_DELETE,
-                    folderId = message.folderId,
-                    messageId = message.id,
-                    payloadJson = message.uid.toString(),
-                    createdAtEpochMs = now,
-                    updatedAtEpochMs = now,
-                ),
-            )
-            syncScheduler.enqueueOutboxFlush()
+            if (message.uid > 0L) {
+                pendingActionDao.insert(
+                    PendingActionEntity(
+                        accountId = message.accountId,
+                        actionType = PendingActionEntity.ACTION_DELETE,
+                        folderId = message.folderId,
+                        messageId = message.id,
+                        payloadJson = message.uid.toString(),
+                        createdAtEpochMs = now,
+                        updatedAtEpochMs = now,
+                    ),
+                )
+                syncScheduler.enqueueOutboxFlush()
+            }
         }
     }
 
@@ -541,22 +545,59 @@ class MailRepository @Inject constructor(
         targetFolderId: String,
     ) {
         val message = messageDao.getMessageById(messageId) ?: return
+        val existingBody = messageDao.getMessageBody(messageId)
+        val existingAttachments = messageDao.getAttachments(messageId)
+        val existingLabelIds = labelDao.getLabelIdsForMessage(messageId)
         val now = System.currentTimeMillis()
+        val tempUid = -kotlin.math.abs(System.nanoTime()).coerceAtLeast(1L)
+        val optimisticId = "$targetFolderId:$tempUid"
+
+        val movedMessage = message.copy(
+            id = optimisticId,
+            folderId = targetFolderId,
+            uid = tempUid,
+        )
+        val movedFts = MessageFtsEntity(
+            messageId = optimisticId,
+            accountId = accountId,
+            subject = movedMessage.subject,
+            fromDisplay = listOfNotNull(movedMessage.fromName, movedMessage.fromAddress).joinToString(" "),
+            recipients = "${movedMessage.toAddressesJson} ${movedMessage.ccAddressesJson}",
+            bodyText = existingBody?.plainText ?: movedMessage.snippet,
+        )
+        messageDao.upsertMessagesWithFts(listOf(movedMessage), listOf(movedFts))
+        if (existingBody != null) {
+            messageDao.upsertBody(existingBody.copy(messageId = optimisticId))
+        }
+        if (existingAttachments.isNotEmpty()) {
+            messageDao.upsertAttachments(
+                existingAttachments.map { att ->
+                    att.copy(id = "$optimisticId:${att.partIndex}", messageId = optimisticId)
+                },
+            )
+        }
+        if (existingLabelIds.isNotEmpty()) {
+            labelDao.addMessageLabels(existingLabelIds.map { MessageLabelEntity(optimisticId, it) })
+        }
+
         messageDao.deleteMessage(messageId)
         messageDao.deleteFtsByMessageId(messageId)
-        pendingActionDao.insert(
-            PendingActionEntity(
-                accountId = accountId,
-                actionType = PendingActionEntity.ACTION_MOVE_FOLDER,
-                folderId = sourceFolderId,
-                targetFolderId = targetFolderId,
-                messageId = messageId,
-                payloadJson = message.uid.toString(),
-                createdAtEpochMs = now,
-                updatedAtEpochMs = now,
-            ),
-        )
-        syncScheduler.enqueueOutboxFlush()
+
+        if (message.uid > 0L) {
+            pendingActionDao.insert(
+                PendingActionEntity(
+                    accountId = accountId,
+                    actionType = PendingActionEntity.ACTION_MOVE_FOLDER,
+                    folderId = sourceFolderId,
+                    targetFolderId = targetFolderId,
+                    messageId = messageId,
+                    payloadJson = "${message.uid}|$optimisticId",
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now,
+                ),
+            )
+            syncScheduler.enqueueOutboxFlush()
+        }
     }
 
     private fun buildHardenedMime(draft: ComposeDraftInput) = MimeMessageBuilder.build(

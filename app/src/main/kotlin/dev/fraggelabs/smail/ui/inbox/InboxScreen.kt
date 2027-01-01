@@ -274,6 +274,10 @@ private fun InboxEffectsCollector(
                         }
                     }
                 }
+                InboxEffect.DismissSnackbar -> {
+                    activeSnackbarJob?.cancel()
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                }
             }
         }
     }
@@ -532,6 +536,7 @@ private fun InboxBodyContent(
                 isFilteringSearch = isFilteringSearch,
                 isViewingStarred = state.isViewingStarred,
                 activeLabel = state.activeLabel,
+                activeFolderRole = state.activeFolder?.role,
                 folderName = state.activeFolder?.displayName ?: "Inbox",
                 onRefresh = { onIntent(InboxIntent.Refresh) },
             )
@@ -632,6 +637,7 @@ private fun resolveEmptyStateSpec(
     isFilteringSearch: Boolean,
     isViewingStarred: Boolean,
     activeLabel: MailLabel?,
+    activeFolderRole: MailFolderRole?,
     folderName: String,
 ): EmptyStateSpec = when {
     isFilteringSearch -> EmptyStateSpec(
@@ -652,6 +658,12 @@ private fun resolveEmptyStateSpec(
         subtitle = "Tap the star on any important email to keep it handy here.",
         showRefresh = false,
     )
+    activeFolderRole == MailFolderRole.TRASH -> EmptyStateSpec(
+        icon = Icons.Outlined.Delete,
+        title = "Trash is empty",
+        subtitle = "Messages you delete will appear here.",
+        showRefresh = false,
+    )
     else -> EmptyStateSpec(
         icon = Icons.Outlined.Inbox,
         title = "All caught up",
@@ -665,10 +677,17 @@ private fun InboxEmptyState(
     isFilteringSearch: Boolean,
     isViewingStarred: Boolean,
     activeLabel: MailLabel?,
+    activeFolderRole: MailFolderRole?,
     folderName: String,
     onRefresh: () -> Unit,
 ) {
-    val spec = resolveEmptyStateSpec(isFilteringSearch, isViewingStarred, activeLabel, folderName)
+    val spec = resolveEmptyStateSpec(
+        isFilteringSearch = isFilteringSearch,
+        isViewingStarred = isViewingStarred,
+        activeLabel = activeLabel,
+        activeFolderRole = activeFolderRole,
+        folderName = folderName,
+    )
     EmptyStateView(
         icon = spec.icon,
         title = spec.title,
@@ -1144,17 +1163,17 @@ private fun FolderDrawerContent(
                 onCreateLabelClick = onCreateLabelClick,
                 onEditLabel = onEditLabel,
             )
-        }
 
-        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-        NavigationDrawerItem(
-            label = { Text("Settings") },
-            selected = false,
-            onClick = onOpenSettings,
-            icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-        )
-        Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
+            NavigationDrawerItem(
+                label = { Text("Settings") },
+                selected = false,
+                onClick = onOpenSettings,
+                icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+        }
     }
 }
 

@@ -781,6 +781,9 @@ class SyncCoordinatorTest {
         override fun observeMessagesWithLabel(accountId: String, labelId: String): Flow<List<MessageEntity>> =
             flowOf(emptyList())
 
+        override suspend fun getLabelIdsForMessage(messageId: String): List<String> =
+            refs.filter { it.messageId == messageId }.map { it.labelId }
+
         override suspend fun addMessageLabel(ref: MessageLabelEntity) {
             refs.add(ref)
         }

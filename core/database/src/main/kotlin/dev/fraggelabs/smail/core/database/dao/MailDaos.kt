@@ -365,6 +365,9 @@ interface LabelDao {
     )
     fun observeMessagesWithLabel(accountId: String, labelId: String): Flow<List<MessageEntity>>
 
+    @Query("SELECT label_id FROM message_labels WHERE message_id = :messageId")
+    suspend fun getLabelIdsForMessage(messageId: String): List<String>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun addMessageLabel(ref: MessageLabelEntity)
 
